@@ -11,10 +11,14 @@ import java.time.Instant;
 public record SubscriptionEntity(
         @Id
         Long id,
-        String exchange,
+        @Column("class_code")
+        String classCode,
         @Column("channel")
         String channel,
-        String symbol,
+        @Column("ticker")
+        String ticker,
+        @Column("instrument_uid")
+        String instrumentUid,
         Status status,
         @Column("error_message")
         String errorMessage,
@@ -31,9 +35,10 @@ public record SubscriptionEntity(
         Status newStatus = (updatedRefCount == 0) ? Status.TERMINATED : this.status;
         return new SubscriptionEntity(
                 this.id,
-                this.exchange,
+                this.classCode,
                 this.channel,
-                this.symbol,
+                this.ticker,
+                this.instrumentUid,
                 newStatus,
                 null,
                 this.createdAt,
@@ -45,9 +50,10 @@ public record SubscriptionEntity(
     public SubscriptionEntity withRestarting() {
         return new SubscriptionEntity(
                 this.id,
-                this.exchange,
+                this.classCode,
                 this.channel,
-                this.symbol,
+                this.ticker,
+                this.instrumentUid,
                 Status.CONNECTING,
                 null,
                 this.createdAt,
@@ -59,9 +65,10 @@ public record SubscriptionEntity(
     public SubscriptionEntity withActive() {
         return new SubscriptionEntity(
                 this.id,
-                this.exchange,
+                this.classCode,
                 this.channel,
-                this.symbol,
+                this.ticker,
+                this.instrumentUid,
                 Status.ACTIVE,
                 null,
                 this.createdAt,
@@ -73,9 +80,10 @@ public record SubscriptionEntity(
     public SubscriptionEntity withFailed(String errorMessage) {
         return new SubscriptionEntity(
                 this.id,
-                this.exchange,
+                this.classCode,
                 this.channel,
-                this.symbol,
+                this.ticker,
+                this.instrumentUid,
                 Status.FAILED,
                 errorMessage,
                 this.createdAt,

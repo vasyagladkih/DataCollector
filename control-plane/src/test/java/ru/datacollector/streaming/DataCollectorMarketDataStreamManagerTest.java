@@ -37,6 +37,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
@@ -482,8 +483,8 @@ class DataCollectorMarketDataStreamManagerTest {
     }
 
     @Test
-    @DisplayName("14. tradeSubscription: полный цикл рециклинга (subscribe -> unsubscribeTrades -> resubscribe) повторно регистрирует слушателя")
-    void tradeSubscription_fullLifecycle_subscribeUnsubscribeResubscribe_shouldReRegisterListeners() {
+    @DisplayName("14. tradeSubscription: полный цикл рециклинга (subscribe -> unsubscribeTrades -> resubscribe) не дублирует слушателей и доставляет сделку ровно 1 раз")
+    void tradeSubscription_fullLifecycle_subscribeUnsubscribeResubscribe_shouldNotDuplicateListenersOrDeliveries() {
         var spyManager = spy(manager);
         doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT);
 
@@ -499,31 +500,53 @@ class DataCollectorMarketDataStreamManagerTest {
         doReturn(CompletableFuture.completedFuture(realisticResult))
                 .when(spyManager).subscribe(any(), any(), any());
 
+        // Шаг 1: первичная подписка
+        AtomicInteger deliveryCount = new AtomicInteger(0);
+        OnNextListener<TradeWrapper> countingListener = trade -> deliveryCount.incrementAndGet();
+
         CompletableFuture<SubscriptionStatus> firstFuture = spyManager.subscribeTradeAsync(
                 INSTRUMENT,
                 TradeSourceType.TRADE_SOURCE_ALL,
                 false,
-                NOOP_TRADE_LISTENER,
+                countingListener,
                 NOOP_OI_LISTENER
         );
         assertThat(firstFuture).isCompleted();
         assertThat(firstFuture.join()).isEqualTo(SubscriptionStatus.OK);
         assertThat(spyManager.getTradeListeners()).hasSize(1);
 
+        // Шаг 2: отписка — слушатели должны быть удалены из context
         spyManager.unsubscribeTrades(Set.of(INSTRUMENT), false, TradeSourceType.TRADE_SOURCE_ALL);
+        assertThat(spyManager.getTradeListeners())
+                .as("После unsubscribeTrades слушатели должны быть полностью удалены из context")
+                .hasSize(0);
 
+        // Шаг 3: повторная подписка — ровно 1 слушатель (не 2!)
         CompletableFuture<SubscriptionStatus> secondFuture = spyManager.subscribeTradeAsync(
                 INSTRUMENT,
                 TradeSourceType.TRADE_SOURCE_ALL,
                 false,
-                NOOP_TRADE_LISTENER,
+                countingListener,
                 NOOP_OI_LISTENER
         );
         assertThat(secondFuture).isCompleted();
         assertThat(secondFuture.join()).isEqualTo(SubscriptionStatus.OK);
         assertThat(spyManager.getTradeListeners())
-                .as("После отписки и повторной подписки слушатель обязан зарегистрироваться в контексте воркера заново")
-                .hasSize(2);
+                .as("После повторной подписки в context должен быть ровно 1 делегат (не 2!)")
+                .hasSize(1);
+
+        // Шаг 4: входящая сделка доставляется ровно 1 раз (нет дублирования)
+        Trade realTrade = Trade.newBuilder()
+                .setFigi(FIGI)
+                .setInstrumentUid(FIGI)
+                .build();
+        TradeWrapper mockTrade = mock(TradeWrapper.class);
+        doReturn(realTrade).when(mockTrade).getOriginal();
+
+        spyManager.getTradeListeners().forEach(l -> l.onNext(mockTrade));
+        assertThat(deliveryCount.get())
+                .as("Сделка должна доставляться ровно 1 раз (не 2!) после рециклинга")
+                .isEqualTo(1);
     }
 
     @Test
@@ -535,6 +558,159 @@ class DataCollectorMarketDataStreamManagerTest {
                 false,
                 TradeSourceType.TRADE_SOURCE_ALL
         )).doesNotThrowAnyException();
+    }
+
+    // =========================================================================
+    // Группа 5: Частичная отписка и отказ биржи
+    // =========================================================================
+
+    @Test
+    @DisplayName("16. Частичная отписка: после отписки одного из двух инструментов сделки по нему не доставляются, по оставшемуся — ровно 1 раз")
+    void unsubscribeTrades_partialUnsubscribe_shouldDeliverOnlyForRemainingInstrument() {
+        var spyManager = spy(manager);
+        doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT);
+        doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT_2);
+
+        var mockResult = new MarketDataSubscriptionResult(
+                RequestAction.SUBSCRIBE,
+                MarketDataResponseType.TRADE,
+                Map.of(INSTRUMENT, SubscriptionStatus.OK, INSTRUMENT_2, SubscriptionStatus.OK)
+        );
+        doReturn(CompletableFuture.completedFuture(mockResult))
+                .when(spyManager).subscribe(any(), any(), any());
+
+        AtomicInteger deliveryCount1 = new AtomicInteger(0);
+        AtomicInteger deliveryCount2 = new AtomicInteger(0);
+        OnNextListener<TradeWrapper> countingListener = trade -> {
+            String uid = trade.getOriginal().getInstrumentUid();
+            if (FIGI.equals(uid)) deliveryCount1.incrementAndGet();
+            if ("SBER".equals(uid)) deliveryCount2.incrementAndGet();
+        };
+
+        spyManager.subscribeTradesBatchAsync(
+                Set.of(INSTRUMENT, INSTRUMENT_2),
+                TradeSourceType.TRADE_SOURCE_ALL,
+                false,
+                countingListener,
+                NOOP_OI_LISTENER
+        ).join();
+        assertThat(spyManager.getTradeListeners()).hasSize(1);
+
+        // Отписываем только первый инструмент
+        spyManager.unsubscribeTrades(Set.of(INSTRUMENT), false, TradeSourceType.TRADE_SOURCE_ALL);
+        // Делегат должен остаться (второй инструмент ещё активен)
+        assertThat(spyManager.getTradeListeners())
+                .as("Делегат должен оставаться пока есть хотя бы один активный инструмент")
+                .hasSize(1);
+
+        // Доставка: сделка по отписанному инструменту
+        Trade trade1 = Trade.newBuilder().setFigi(FIGI).setInstrumentUid(FIGI).build();
+        TradeWrapper mockTrade1 = mock(TradeWrapper.class);
+        doReturn(trade1).when(mockTrade1).getOriginal();
+
+        // Доставка: сделка по оставшемуся инструменту
+        Trade trade2 = Trade.newBuilder().setFigi("SBER").setInstrumentUid("SBER").build();
+        TradeWrapper mockTrade2 = mock(TradeWrapper.class);
+        doReturn(trade2).when(mockTrade2).getOriginal();
+
+        spyManager.getTradeListeners().forEach(l -> l.onNext(mockTrade1));
+        spyManager.getTradeListeners().forEach(l -> l.onNext(mockTrade2));
+
+        assertThat(deliveryCount1.get())
+                .as("Сделка по отписанному инструменту не должна доставляться")
+                .isEqualTo(0);
+        assertThat(deliveryCount2.get())
+                .as("Сделка по оставшемуся инструменту должна доставляться ровно 1 раз")
+                .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("17. subscribeTradeAsync: при ответе биржи ERROR слушатель не регистрируется и инструмент не попадает в активные")
+    void subscribeTradeAsync_whenExchangeReturnsError_shouldNotRegisterListener() {
+        var spyManager = spy(manager);
+        doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT);
+
+        var errorResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi(FIGI)
+                        .setInstrumentUid(FIGI)
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_INSTRUMENT_NOT_FOUND)
+                        .build())
+                .build());
+        doReturn(CompletableFuture.completedFuture(errorResult))
+                .when(spyManager).subscribe(any(), any(), any());
+
+        CompletableFuture<SubscriptionStatus> future = spyManager.subscribeTradeAsync(
+                INSTRUMENT,
+                TradeSourceType.TRADE_SOURCE_ALL,
+                false,
+                NOOP_TRADE_LISTENER,
+                NOOP_OI_LISTENER
+        );
+        assertThat(future).isCompleted();
+        assertThat(future.join()).isEqualTo(SubscriptionStatus.ERROR);
+        assertThat(spyManager.getTradeListeners())
+                .as("При ответе биржи ERROR слушатель не должен регистрироваться")
+                .isEmpty();
+        assertThat(spyManager.getOpenInterestListeners())
+                .as("При ответе биржи ERROR OI-слушатель не должен регистрироваться")
+                .isEmpty();
+    }
+
+    @Test
+    @DisplayName("18. subscribeTradesBatchAsync: при частичном ERROR от биржи слушатель регистрируется только для инструментов с OK")
+    void subscribeTradesBatchAsync_whenPartialError_shouldRegisterListenerOnlyForOkInstruments() {
+        var spyManager = spy(manager);
+        doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT);
+        doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT_2);
+
+        // INSTRUMENT получает OK, INSTRUMENT_2 получает ERROR (INSTRUMENT_NOT_FOUND)
+        var partialResult = new MarketDataSubscriptionResult(
+                RequestAction.SUBSCRIBE,
+                MarketDataResponseType.TRADE,
+                Map.of(INSTRUMENT, SubscriptionStatus.OK, INSTRUMENT_2, SubscriptionStatus.ERROR)
+        );
+        doReturn(CompletableFuture.completedFuture(partialResult))
+                .when(spyManager).subscribe(any(), any(), any());
+
+        AtomicInteger deliveryCount1 = new AtomicInteger(0);
+        AtomicInteger deliveryCount2 = new AtomicInteger(0);
+        OnNextListener<TradeWrapper> countingListener = trade -> {
+            String uid = trade.getOriginal().getInstrumentUid();
+            if (FIGI.equals(uid)) deliveryCount1.incrementAndGet();
+            if ("SBER".equals(uid)) deliveryCount2.incrementAndGet();
+        };
+
+        MarketDataSubscriptionResult result = spyManager.subscribeTradesBatchAsync(
+                Set.of(INSTRUMENT, INSTRUMENT_2),
+                TradeSourceType.TRADE_SOURCE_ALL,
+                false,
+                countingListener,
+                NOOP_OI_LISTENER
+        ).join();
+
+        assertThat(result.getSubscriptionStatusMap()).containsEntry(INSTRUMENT, SubscriptionStatus.OK);
+        assertThat(result.getSubscriptionStatusMap()).containsEntry(INSTRUMENT_2, SubscriptionStatus.ERROR);
+        // Слушатель должен быть зарегистрирован (есть хотя бы один OK инструмент)
+        assertThat(spyManager.getTradeListeners()).hasSize(1);
+
+        // Доставляем сделку по отклоненному инструменту — не должна доставляться
+        Trade trade2 = Trade.newBuilder().setFigi("SBER").setInstrumentUid("SBER").build();
+        TradeWrapper mockTrade2 = mock(TradeWrapper.class);
+        doReturn(trade2).when(mockTrade2).getOriginal();
+        spyManager.getTradeListeners().forEach(l -> l.onNext(mockTrade2));
+        assertThat(deliveryCount2.get())
+                .as("Сделка по отклоненному инструменту (ERROR) не должна доставляться")
+                .isEqualTo(0);
+
+        // Доставляем сделку по принятому инструменту — должна доставляться 1 раз
+        Trade trade1 = Trade.newBuilder().setFigi(FIGI).setInstrumentUid(FIGI).build();
+        TradeWrapper mockTrade1 = mock(TradeWrapper.class);
+        doReturn(trade1).when(mockTrade1).getOriginal();
+        spyManager.getTradeListeners().forEach(l -> l.onNext(mockTrade1));
+        assertThat(deliveryCount1.get())
+                .as("Сделка по принятому инструменту (OK) должна доставляться ровно 1 раз")
+                .isEqualTo(1);
     }
 
     /**

@@ -160,6 +160,39 @@ class InstrumentEntityMapperTest {
     }
 
     @Test
+    @DisplayName("toEntity(InstrumentShort): корректно определяет валюту по classCode")
+    void shouldResolveCurrencyFromClassCode() {
+        // TQBR -> rub (default)
+        assertThat(mapper.toEntity(shortOf("TQBR"), now).currency()).isEqualTo("rub");
+        // TQOY -> cny
+        assertThat(mapper.toEntity(shortOf("TQOY"), now).currency()).isEqualTo("cny");
+        // SPHKTF_CNY -> cny
+        assertThat(mapper.toEntity(shortOf("SPHKTF_CNY"), now).currency()).isEqualTo("cny");
+        // SPBXM -> usd
+        assertThat(mapper.toEntity(shortOf("SPBXM"), now).currency()).isEqualTo("usd");
+        // SPBHKEX -> hkd
+        assertThat(mapper.toEntity(shortOf("SPBHKEX"), now).currency()).isEqualTo("hkd");
+        // SPHKTF_HKD -> hkd
+        assertThat(mapper.toEntity(shortOf("SPHKTF_HKD"), now).currency()).isEqualTo("hkd");
+        // SPBKZ -> kzt
+        assertThat(mapper.toEntity(shortOf("SPBKZ"), now).currency()).isEqualTo("kzt");
+        // SPBFUT -> rub (рублевые фьючерсы)
+        assertThat(mapper.toEntity(shortOf("SPBFUT"), now).currency()).isEqualTo("rub");
+    }
+
+    private InstrumentShort shortOf(String classCode) {
+        return InstrumentShort.newBuilder()
+                .setUid("uid-tmp")
+                .setTicker("T")
+                .setClassCode(classCode)
+                .setInstrumentType("share")
+                .setName("Test")
+                .setLot(1)
+                .setApiTradeAvailableFlag(true)
+                .build();
+    }
+
+    @Test
     @DisplayName("Компактный конструктор InstrumentEntity нормализует lot и updatedAt")
     void shouldNormalizeLotAndUpdatedAtInCompactConstructor() {
         Instant specificTime = Instant.parse("2026-01-01T00:00:00Z");

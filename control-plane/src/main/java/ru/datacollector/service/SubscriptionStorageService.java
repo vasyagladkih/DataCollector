@@ -3,7 +3,7 @@ package ru.datacollector.service;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import ru.datacollector.dto.CreateSubscriptionRequest;
+import ru.datacollector.dto.ResolvedSubscriptionDto;
 import ru.datacollector.exception.IllegalSubscriptionStateException;
 import ru.datacollector.exception.SubscriptionNotFoundException;
 import ru.datacollector.model.Status;
@@ -20,8 +20,8 @@ public class SubscriptionStorageService {
     private final SubscriptionRepository repository;
 
     @Transactional
-    public SubscriptionEntity getOrCreate(CreateSubscriptionRequest request) {
-        return repository.upsertAndIncrement(request.exchange(), request.channel(), request.symbol());
+    public SubscriptionEntity getOrCreate(ResolvedSubscriptionDto dto) {
+        return repository.upsertAndIncrement(dto.classCode(), dto.channel(), dto.ticker(), dto.instrumentUid());
     }
 
     public SubscriptionEntity findById(Long id) {
@@ -29,8 +29,8 @@ public class SubscriptionStorageService {
                 .orElseThrow(() -> new SubscriptionNotFoundException(id));
     }
 
-    public List<SubscriptionEntity> findAll(String exchange, String channel, Status status) {
-        return repository.findAll(exchange, channel, status);
+    public List<SubscriptionEntity> findAll(String classCode, String channel, Status status) {
+        return repository.findAll(classCode, channel, status);
     }
 
     public List<SubscriptionEntity> findPendingRecovery() {

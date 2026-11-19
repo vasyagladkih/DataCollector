@@ -119,11 +119,11 @@ class TinvestServiceTest {
                 .build();
     }
 
-    private InstrumentShort createShort(String uid, String ticker, boolean tradable) {
+    private InstrumentShort createShort(String uid, String classCode, String ticker, boolean tradable) {
         return InstrumentShort.newBuilder()
                 .setUid(uid)
                 .setTicker(ticker)
-                .setClassCode("TQBR")
+                .setClassCode(classCode)
                 .setInstrumentType("share")
                 .setName("Тестовый инструмент")
                 .setLot(10)
@@ -187,17 +187,17 @@ class TinvestServiceTest {
     }
 
     @Test
-    @DisplayName("3. resolve: если тикер найден в локальной БД, возвращает сущность без вызова gRPC")
-    void resolve_whenTickerInDatabase_returnsWithoutGrpcCall() {
+    @DisplayName("3. resolve: если пара (classCode, ticker) найдена в локальной БД, возвращает сущность без вызова gRPC")
+    void resolve_whenPairInDatabase_returnsWithoutGrpcCall() {
         InstrumentEntity dbEntity = new InstrumentEntity(
                 "uid-sber", "SBER", "TQBR", "share", "Сбербанк", 10, "RUB", true, Instant.now()
         );
-        when(repository.findByTicker("SBER")).thenReturn(Optional.of(dbEntity));
+        when(repository.findByClassCodeAndTicker("TQBR", "SBER")).thenReturn(Optional.of(dbEntity));
 
-        InstrumentEntity resolved = tinvestService.resolve("SBER");
+        InstrumentEntity resolved = tinvestService.resolve("TQBR", "SBER");
 
         assertThat(resolved).isEqualTo(dbEntity);
-        verify(repository).findByTicker("SBER");
+        verify(repository).findByClassCodeAndTicker("TQBR", "SBER");
         verifyNoInteractions(instrumentsServiceBlockingStub);
     }
 
@@ -207,56 +207,58 @@ class TinvestServiceTest {
         InstrumentEntity nonTradable = new InstrumentEntity(
                 "uid-sber", "SBER", "TQBR", "share", "Сбербанк", 10, "RUB", false, Instant.now()
         );
-        when(repository.findByTicker("SBER")).thenReturn(Optional.of(nonTradable));
+        when(repository.findByClassCodeAndTicker("TQBR", "SBER")).thenReturn(Optional.of(nonTradable));
 
-        assertThatThrownBy(() -> tinvestService.resolve("SBER"))
+        assertThatThrownBy(() -> tinvestService.resolve("TQBR", "SBER"))
                 .isInstanceOf(IllegalArgumentException.class);
 
-        verify(repository).findByTicker("SBER");
+        verify(repository).findByClassCodeAndTicker("TQBR", "SBER");
         verifyNoInteractions(instrumentsServiceBlockingStub);
 
-        when(repository.findByTicker("NOT_TRADABLE")).thenReturn(Optional.empty());
+        when(repository.findByClassCodeAndTicker("TQBR", "NOT_TRADABLE")).thenReturn(Optional.empty());
         when(instrumentsServiceBlockingStub.findInstrument(any())).thenReturn(
                 FindInstrumentResponse.newBuilder()
-                        .addInstruments(createShort("uid-nt", "NOT_TRADABLE", false))
+                        .addInstruments(createShort("uid-nt", "TQBR", "NOT_TRADABLE", false))
                         .build()
         );
 
-        assertThatThrownBy(() -> tinvestService.resolve("NOT_TRADABLE"))
+        assertThatThrownBy(() -> tinvestService.resolve("TQBR", "NOT_TRADABLE"))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    @DisplayName("5. resolve: если тикера нет в БД, находит его через gRPC и сохраняет в БД")
+    @DisplayName("5. resolve: если пары (classCode, ticker) нет в БД, находит через gRPC и сохраняет в БД")
     void resolve_whenNotInDatabase_callsFindInstrumentAndSaves() {
-        when(repository.findByTicker("SBER")).thenReturn(Optional.empty());
-        InstrumentShort shortInst = createShort("uid-sber-new", "SBER", true);
+        when(repository.findByClassCodeAndTicker("TQBR", "SBER")).thenReturn(Optional.empty());
+        InstrumentShort shortInst = createShort("uid-sber-new", "TQBR", "SBER", true);
         when(instrumentsServiceBlockingStub.findInstrument(any())).thenReturn(
                 FindInstrumentResponse.newBuilder().addInstruments(shortInst).build()
         );
 
-        InstrumentEntity resolved = tinvestService.resolve("SBER");
+        InstrumentEntity resolved = tinvestService.resolve("TQBR", "SBER");
 
         assertThat(resolved).isNotNull();
         assertThat(resolved.instrumentUid()).isEqualTo("uid-sber-new");
+        assertThat(resolved.classCode()).isEqualTo("TQBR");
         assertThat(resolved.ticker()).isEqualTo("SBER");
         assertThat(resolved.isTradable()).isTrue();
 
         ArgumentCaptor<InstrumentEntity> captor = ArgumentCaptor.forClass(InstrumentEntity.class);
         verify(repository).upsert(captor.capture());
         assertThat(captor.getValue().instrumentUid()).isEqualTo("uid-sber-new");
+        assertThat(captor.getValue().classCode()).isEqualTo("TQBR");
         assertThat(captor.getValue().ticker()).isEqualTo("SBER");
     }
 
     @Test
     @DisplayName("6. resolve: если инструмента нет ни в БД, ни на бирже, выбрасывает SymbolNotFoundException")
     void resolve_whenNotInDatabaseAndNotInExchange_throwsSymbolNotFound() {
-        when(repository.findByTicker("UNKNOWN")).thenReturn(Optional.empty());
+        when(repository.findByClassCodeAndTicker("TQBR", "UNKNOWN")).thenReturn(Optional.empty());
         when(instrumentsServiceBlockingStub.findInstrument(any())).thenReturn(
                 FindInstrumentResponse.newBuilder().build()
         );
 
-        assertThatThrownBy(() -> tinvestService.resolve("UNKNOWN"))
+        assertThatThrownBy(() -> tinvestService.resolve("TQBR", "UNKNOWN"))
                 .isInstanceOf(SymbolNotFoundException.class);
 
         verify(repository, never()).upsert(any());
@@ -265,12 +267,12 @@ class TinvestServiceTest {
     @Test
     @DisplayName("7. resolve: при сетевой недоступности биржи выбрасывает ExchangeUnavailableException")
     void resolve_whenNotInDatabaseAndGrpcThrowsUnavailable_throwsExchangeUnavailableException() {
-        when(repository.findByTicker("SBER")).thenReturn(Optional.empty());
+        when(repository.findByClassCodeAndTicker("TQBR", "SBER")).thenReturn(Optional.empty());
         when(instrumentsServiceBlockingStub.findInstrument(any())).thenThrow(
                 new StatusRuntimeException(Status.UNAVAILABLE.withDescription("Service unavailable"))
         );
 
-        assertThatThrownBy(() -> tinvestService.resolve("SBER"))
+        assertThatThrownBy(() -> tinvestService.resolve("TQBR", "SBER"))
                 .isInstanceOf(ExchangeUnavailableException.class);
 
         verify(repository, never()).upsert(any());
@@ -333,5 +335,86 @@ class TinvestServiceTest {
                 .extracting(InstrumentEntity::instrumentUid)
                 .contains("uid-bond-1", "uid-fut-1", "uid-cur-1", "uid-etf-1")
                 .doesNotContain("uid-share-1");
+    }
+
+    @Test
+    @DisplayName("10. resolve: различает одинаковый тикер в разных режимах торгов (TQCB vs TQOY и SPBFUT vs SPBXM)")
+    void resolve_whenSameTickerInDifferentClassCodes_returnsRequestedMode() {
+        InstrumentEntity rusalRub = new InstrumentEntity(
+                "uid-rusal-rub", "RU000A105104", "TQCB", "bond", "РУСАЛ БО-05", 1, "rub", true, Instant.now()
+        );
+        InstrumentEntity rusalCny = new InstrumentEntity(
+                "uid-rusal-cny", "RU000A105104", "TQOY", "bond", "РУСАЛ БО-05", 1, "cny", true, Instant.now()
+        );
+        InstrumentEntity appfFut = new InstrumentEntity(
+                "uid-appf-fut", "APPF", "SPBFUT", "futures", "APPF AppLovin", 1, "rub", true, Instant.now()
+        );
+        InstrumentEntity appfShare = new InstrumentEntity(
+                "uid-appf-share", "APPF", "SPBXM", "share", "Appfolio Inc", 1, "usd", true, Instant.now()
+        );
+
+        when(repository.findByClassCodeAndTicker("TQCB", "RU000A105104")).thenReturn(Optional.of(rusalRub));
+        when(repository.findByClassCodeAndTicker("TQOY", "RU000A105104")).thenReturn(Optional.of(rusalCny));
+        when(repository.findByClassCodeAndTicker("SPBFUT", "APPF")).thenReturn(Optional.of(appfFut));
+        when(repository.findByClassCodeAndTicker("SPBXM", "APPF")).thenReturn(Optional.of(appfShare));
+
+        assertThat(tinvestService.resolve("TQCB", "RU000A105104").instrumentUid()).isEqualTo("uid-rusal-rub");
+        assertThat(tinvestService.resolve("TQOY", "RU000A105104").instrumentUid()).isEqualTo("uid-rusal-cny");
+        assertThat(tinvestService.resolve("SPBFUT", "APPF").instrumentUid()).isEqualTo("uid-appf-fut");
+        assertThat(tinvestService.resolve("SPBXM", "APPF").instrumentUid()).isEqualTo("uid-appf-share");
+        verifyNoInteractions(instrumentsServiceBlockingStub);
+    }
+
+    @Test
+    @DisplayName("11. resolve: регистронезависимо находит фьючерс со смешанным регистром и возвращает канонические поля")
+    void resolve_whenMixedCaseTicker_searchesCaseInsensitivelyAndReturnsCanonicalEntity() {
+        InstrumentEntity sim7 = new InstrumentEntity(
+                "uid-sim7", "SiM7", "SPBFUT", "futures", "Si-6.27", 1, "rub", true, Instant.now()
+        );
+        when(repository.findByClassCodeAndTicker("spbfut", "sim7")).thenReturn(Optional.of(sim7));
+
+        InstrumentEntity resolved = tinvestService.resolve("spbfut", "sim7");
+
+        assertThat(resolved.classCode()).isEqualTo("SPBFUT");
+        assertThat(resolved.ticker()).isEqualTo("SiM7");
+        verify(repository).findByClassCodeAndTicker("spbfut", "sim7");
+        verifyNoInteractions(instrumentsServiceBlockingStub);
+    }
+
+    @Test
+    @DisplayName("12. resolve: в gRPC fallback игнорирует совпадение тикера с чужим classCode и выбирает точную пару")
+    void resolve_whenFallbackGrpcReturnsSameTickerDifferentClassCode_filtersStrictlyByPair() {
+        when(repository.findByClassCodeAndTicker("SPBFUT", "APPF")).thenReturn(Optional.empty());
+        when(instrumentsServiceBlockingStub.findInstrument(any())).thenReturn(
+                FindInstrumentResponse.newBuilder()
+                        .addInstruments(createShort("uid-appf-spbxm", "SPBXM", "APPF", true))
+                        .build()
+        );
+
+        assertThatThrownBy(() -> tinvestService.resolve("SPBFUT", "APPF"))
+                .isInstanceOf(SymbolNotFoundException.class)
+                .hasMessageContaining("SPBFUT:APPF");
+        verify(repository, never()).upsert(any());
+
+        when(instrumentsServiceBlockingStub.findInstrument(any())).thenReturn(
+                FindInstrumentResponse.newBuilder()
+                        .addInstruments(createShort("uid-appf-spbxm", "SPBXM", "APPF", true))
+                        .addInstruments(createShort("uid-appf-fut", "SPBFUT", "APPF", true))
+                        .build()
+        );
+
+        InstrumentEntity resolved = tinvestService.resolve("SPBFUT", "APPF");
+        assertThat(resolved.instrumentUid()).isEqualTo("uid-appf-fut");
+        assertThat(resolved.classCode()).isEqualTo("SPBFUT");
+    }
+
+    @Test
+    @DisplayName("13. resolve: при пустых или null classCode / ticker выбрасывает IllegalArgumentException")
+    void resolve_whenBlankClassCodeOrTicker_throwsIllegalArgumentException() {
+        assertThatThrownBy(() -> tinvestService.resolve(" ", "SBER")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tinvestService.resolve(null, "SBER")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tinvestService.resolve("TQBR", "")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tinvestService.resolve("TQBR", null)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(repository, instrumentsServiceBlockingStub);
     }
 }

@@ -86,19 +86,18 @@ public class TinvestService {
         }
     }
 
-    public InstrumentEntity resolve(String symbol) {
-        if (symbol == null || symbol.isBlank()) {
-            throw new IllegalArgumentException("Символ инструмента не может быть пустым");
-        }
-        String cleanSymbol = symbol.trim();
+    public InstrumentEntity resolve(String classCode, String ticker) {
+        if (classCode == null || classCode.isBlank()) throw new IllegalArgumentException("Режим торгов (classCode) не может быть пустым");
+        if (ticker == null || ticker.isBlank()) throw new IllegalArgumentException("Тикер инструмента не может быть пустым");
+        String cleanClassCode = classCode.trim();
+        String cleanTicker = ticker.trim();
 
-        Optional<InstrumentEntity> fromDb = repository.findByTicker(cleanSymbol)
-                .or(() -> repository.findById(cleanSymbol));
+        Optional<InstrumentEntity> fromDb = repository.findByClassCodeAndTicker(cleanClassCode, cleanTicker);
 
         if (fromDb.isPresent()) {
             InstrumentEntity entity = fromDb.get();
             if (!entity.isTradable()) {
-                throw new IllegalArgumentException("Торги по инструменту [" + cleanSymbol + "] заблокированы биржей");
+                throw new IllegalArgumentException("Торги по инструменту [" + cleanClassCode + ":" + cleanTicker + "] заблокированы биржей");
             }
             return entity;
         }
@@ -106,23 +105,25 @@ public class TinvestService {
         FindInstrumentResponse response;
         try {
             response = instrumentsServiceBlockingStub.findInstrument(
-                    FindInstrumentRequest.newBuilder().setQuery(cleanSymbol).build()
+                    FindInstrumentRequest.newBuilder().setQuery(cleanTicker).build()
             );
         } catch (StatusRuntimeException e) {
             throw new ExchangeUnavailableException("Биржа T-Банка временно недоступна: " + e.getMessage(), e);
         }
 
         InstrumentShort matched = response.getInstrumentsList().stream()
-                .filter(inst -> inst.getTicker().equalsIgnoreCase(cleanSymbol) || inst.getUid().equalsIgnoreCase(cleanSymbol))
+                .filter(inst -> inst.getClassCode().equalsIgnoreCase(cleanClassCode)
+                        && inst.getTicker().equalsIgnoreCase(cleanTicker))
                 .findFirst()
-                .orElseThrow(() -> new SymbolNotFoundException("Инструмент не найден: " + cleanSymbol));
+                .orElseThrow(() -> new SymbolNotFoundException(
+                        "Инструмент не найден: " + cleanClassCode + ":" + cleanTicker));
 
         InstrumentEntity entity = instrumentEntityMapper.toEntity(matched, Instant.now());
 
         repository.upsert(entity);
 
         if (!entity.isTradable()) {
-            throw new IllegalArgumentException("Торги по инструменту [" + cleanSymbol + "] заблокированы биржей");
+            throw new IllegalArgumentException("Торги по инструменту [" + cleanClassCode + ":" + cleanTicker + "] заблокированы биржей");
         }
 
         return entity;

@@ -10,6 +10,7 @@ import ru.tinkoff.piapi.contract.v1.InstrumentShort;
 import ru.tinkoff.piapi.contract.v1.Share;
 
 import java.time.Instant;
+import java.util.Locale;
 
 @Component
 public class InstrumentEntityMapper {
@@ -92,9 +93,28 @@ public class InstrumentEntityMapper {
                 s.getInstrumentType(),
                 s.getName(),
                 s.getLot(),
-                "rub",
+                resolveCurrency(s.getClassCode()),
                 s.getApiTradeAvailableFlag(),
                 now
         );
+    }
+
+    /**
+     * Выводит код валюты расчетов по режиму торгов, так как {@link InstrumentShort}
+     * в T-Invest SDK не содержит поля {@code currency}.
+     *
+     * @param classCode режим торгов инструмента
+     * @return код валюты в нижнем регистре; {@code "rub"} для неизвестных или рублевых режимов
+     */
+    private static String resolveCurrency(String classCode) {
+        if (classCode == null || classCode.isBlank()) return "rub";
+        String normalized = classCode.trim().toUpperCase(Locale.ROOT);
+        return switch (normalized) {
+            case "TQOY", "SPHKTF_CNY" -> "cny";
+            case "SPBXM" -> "usd";
+            case "SPBHKEX", "SPHKTF_HKD" -> "hkd";
+            case "SPBKZ" -> "kzt";
+            default -> "rub";
+        };
     }
 }

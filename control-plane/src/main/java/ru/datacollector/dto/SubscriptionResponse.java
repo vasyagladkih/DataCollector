@@ -7,9 +7,9 @@ import java.time.Instant;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record SubscriptionResponse(
         Long id,
-        String exchange,
+        String classCode,
         String channel,
-        String symbol,
+        String ticker,
         String status,
         String errorMessage,
         Instant createdAt,

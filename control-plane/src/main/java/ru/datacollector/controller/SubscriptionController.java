@@ -44,12 +44,12 @@ public class SubscriptionController {
 
     @GetMapping
     public ResponseEntity<List<SubscriptionResponse>> getSubscriptions(
-            @RequestParam(required = false) String exchange,
+            @RequestParam(required = false) String classCode,
             @RequestParam(required = false) String channel,
             @RequestParam(required = false) Status status
     ) {
         List<SubscriptionResponse> subscriptions = subscriptionService.findAll(
-                exchange,
+                classCode,
                 channel,
                 status
         );

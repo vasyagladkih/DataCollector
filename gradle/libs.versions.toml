@@ -8,8 +8,6 @@ lombokMapstructBinding = "0.2.0"
 testcontainers = "2.0.5"
 jspecify = "1.0.0"
 jakartaAnnotation = "3.0.0"
-openapiProcessor = "2026.2"
-openapiProcessorSpring = "2026.3.2"
 sonarqube = "7.5.0.8588"
 
 [libraries]
@@ -23,11 +21,9 @@ mapstruct-processor = { module = "org.mapstruct:mapstruct-processor", version.re
 lombok-mapstruct-binding = { module = "org.projectlombok:lombok-mapstruct-binding", version.ref = "lombokMapstructBinding" }
 jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
 jakarta-annotation-api = { module = "jakarta.annotation:jakarta.annotation-api", version.ref = "jakartaAnnotation" }
-openapi-processor-spring = { module = "io.openapiprocessor:openapi-processor-spring", version.ref = "openapiProcessorSpring" }
 testcontainers-bom = { module = "org.testcontainers:testcontainers-bom", version.ref = "testcontainers" }
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "springBoot" }
 spring-dependency-management = { id = "io.spring.dependency-management", version.ref = "springDependencyManagement" }
 sonarqube = { id = "org.sonarqube", version.ref = "sonarqube" }
-openapi-processor = { id = "io.openapiprocessor.openapi-processor", version.ref = "openapiProcessor" }

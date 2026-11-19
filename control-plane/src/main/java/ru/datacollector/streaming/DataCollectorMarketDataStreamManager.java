@@ -36,6 +36,10 @@ import java.util.stream.Collectors;
  * Кастомный менеджер стримов рыночных данных, расширяющий базовый функционал T-Invest SDK.
  * Предоставляет асинхронный доступ к результатам подписки через {@link CompletableFuture}
  * и управляет своим жизненным циклом в контексте Spring через {@link SmartLifecycle}.
+ *
+ * <p>Гарантирует отсутствие дублирования слушателей при рециклинге подписок:
+ * для каждого пользовательского слушателя регистрируется ровно один делегат,
+ * который фильтрует события по текущему набору активных инструментов.</p>
  */
 @Slf4j
 @Component
@@ -46,6 +50,21 @@ public class DataCollectorMarketDataStreamManager
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final Set<Instrument> activeTradeInstruments = ConcurrentHashMap.newKeySet();
     private final Set<Instrument> activeOiInstruments = ConcurrentHashMap.newKeySet();
+
+    /**
+     * Реестр зарегистрированных делегатов сделок:
+     * пользовательский слушатель -> делегат, добавленный в context.getOnTradeListeners().
+     * Обеспечивает идемпотентность регистрации и корректную отписку при рециклинге.
+     */
+    private final ConcurrentHashMap<OnNextListener<TradeWrapper>, OnNextListener<TradeWrapper>>
+            registeredTradeListeners = new ConcurrentHashMap<>();
+
+    /**
+     * Реестр зарегистрированных делегатов открытого интереса:
+     * пользовательский слушатель -> делегат, добавленный в context.getOnOpenInterestListeners().
+     */
+    private final ConcurrentHashMap<OnNextListener<OpenInterestWrapper>, OnNextListener<OpenInterestWrapper>>
+            registeredOiListeners = new ConcurrentHashMap<>();
 
     public DataCollectorMarketDataStreamManager(
             StreamServiceStubFactory streamFactory,
@@ -72,8 +91,7 @@ public class DataCollectorMarketDataStreamManager
             } catch (Exception e) {
                 log.error("Ошибка при остановке DataCollectorMarketDataStreamManager", e);
             } finally {
-                activeTradeInstruments.clear();
-                activeOiInstruments.clear();
+                clearAllDelegates();
             }
         }
     }
@@ -101,16 +119,10 @@ public class DataCollectorMarketDataStreamManager
             OnNextListener<OpenInterestWrapper> onOpenInterestListener
     ) {
         var instruments = Set.of(instrument);
-        var wrappedTradeListener = filterByInstrumentId(
-                instruments, trade -> InstrumentMapper.map(trade.getOriginal()), onTradeListener
-        );
-        var wrappedOpenInterestListener = filterByInstrumentId(
-                instruments, openInterest -> InstrumentMapper.map(openInterest.getOriginal()), onOpenInterestListener
-        );
 
         if (isSubscribedTrades(instrument)) {
-            registerTradeListenerIfAbsent(instruments, wrappedTradeListener);
-            registerOiListenerIfAbsent(instruments, wrappedOpenInterestListener);
+            registerTradeDelegate(instruments, onTradeListener);
+            registerOiDelegate(instruments, onOpenInterestListener);
             return CompletableFuture.completedFuture(SubscriptionStatus.OK);
         }
 
@@ -128,14 +140,16 @@ public class DataCollectorMarketDataStreamManager
                         log.error("Ошибка при подписке на сделки для инструмента: {}", instrument, throwable);
                         return;
                     }
-                    if (subscriptionResult != null) {
-                        registerTradeListenerIfAbsent(instruments, wrappedTradeListener);
-                        registerOiListenerIfAbsent(instruments, wrappedOpenInterestListener);
-                    }
+                    if (subscriptionResult == null) return;
+                    boolean anyOk = subscriptionResult.getSubscriptionStatusMap().entrySet().stream()
+                            .anyMatch(e -> e.getKey().sharesIdWith(instrument)
+                                    && e.getValue() == SubscriptionStatus.OK);
+                    if (!anyOk) return;
+                    registerTradeDelegate(instruments, onTradeListener);
+                    registerOiDelegate(instruments, onOpenInterestListener);
                 })
                 .thenApply(result -> {
                     if (result == null || result.getSubscriptionStatusMap() == null) return SubscriptionStatus.ERROR;
-
                     return result.getSubscriptionStatusMap().entrySet().stream()
                             .filter(entry -> entry.getKey().sharesIdWith(instrument))
                             .map(Map.Entry::getValue)
@@ -163,13 +177,6 @@ public class DataCollectorMarketDataStreamManager
             OnNextListener<TradeWrapper> onTradeListener,
             OnNextListener<OpenInterestWrapper> onOpenInterestListener
     ) {
-        var wrappedTradeListener = filterByInstrumentId(
-                instruments, trade -> InstrumentMapper.map(trade.getOriginal()), onTradeListener
-        );
-        var wrappedOpenInterestListener = filterByInstrumentId(
-                instruments, openInterest -> InstrumentMapper.map(openInterest.getOriginal()), onOpenInterestListener
-        );
-
         var alreadySubscribed = instruments.stream()
                 .filter(this::isSubscribedTrades)
                 .collect(Collectors.toUnmodifiableSet());
@@ -179,8 +186,8 @@ public class DataCollectorMarketDataStreamManager
                 .collect(Collectors.toUnmodifiableSet());
 
         if (needNetworkSubscription.isEmpty()) {
-            registerTradeListenerIfAbsent(instruments, wrappedTradeListener);
-            registerOiListenerIfAbsent(instruments, wrappedOpenInterestListener);
+            registerTradeDelegate(instruments, onTradeListener);
+            registerOiDelegate(instruments, onOpenInterestListener);
 
             return CompletableFuture.completedFuture(new MarketDataSubscriptionResult(
                     RequestAction.SUBSCRIBE,
@@ -206,15 +213,21 @@ public class DataCollectorMarketDataStreamManager
                         log.error("Ошибка при пакетной подписке на сделки для инструментов: {}", needNetworkSubscription, throwable);
                         return;
                     }
-                    if (subscriptionResult != null) {
-                        registerTradeListenerIfAbsent(instruments, wrappedTradeListener);
-                        registerOiListenerIfAbsent(instruments, wrappedOpenInterestListener);
+                    if (subscriptionResult == null) return;
+                    var okFromNetwork = needNetworkSubscription.stream()
+                            .filter(instr -> subscriptionResult.getSubscriptionStatusMap().entrySet().stream()
+                                    .anyMatch(e -> e.getKey().sharesIdWith(instr) && e.getValue() == SubscriptionStatus.OK))
+                            .collect(Collectors.toUnmodifiableSet());
+                    // Объединяем уже активные и новые OK инструменты в один набор для делегата
+                    var okInstruments = new java.util.HashSet<>(alreadySubscribed);
+                    okInstruments.addAll(okFromNetwork);
+                    if (!okInstruments.isEmpty()) {
+                        registerTradeDelegate(okInstruments, onTradeListener);
+                        registerOiDelegate(okInstruments, onOpenInterestListener);
                     }
                 })
                 .thenApply(networkResult -> {
-                    if (alreadySubscribed.isEmpty() || networkResult == null) {
-                        return networkResult;
-                    }
+                    if (alreadySubscribed.isEmpty() || networkResult == null) return networkResult;
                     var fullStatusMap = new HashMap<>(networkResult.getSubscriptionStatusMap());
                     for (Instrument subscribed : alreadySubscribed) {
                         fullStatusMap.put(subscribed, SubscriptionStatus.OK);
@@ -234,27 +247,89 @@ public class DataCollectorMarketDataStreamManager
             TradeSourceType tradeSourceType
     ) {
         super.unsubscribeTrades(instruments, withOpenInterest, tradeSourceType);
-        if (instruments != null && !instruments.isEmpty()) {
-            activeTradeInstruments.removeIf(active -> instruments.stream().anyMatch(active::sharesIdWith));
-            if (withOpenInterest) {
-                activeOiInstruments.removeIf(active -> instruments.stream().anyMatch(active::sharesIdWith));
-            }
+        if (instruments == null || instruments.isEmpty()) return;
+
+        activeTradeInstruments.removeIf(active -> instruments.stream().anyMatch(active::sharesIdWith));
+        activeOiInstruments.removeIf(active -> instruments.stream().anyMatch(active::sharesIdWith));
+
+        if (activeTradeInstruments.isEmpty()) {
+            List<OnNextListener<TradeWrapper>> tradeList = context.getOnTradeListeners();
+            registeredTradeListeners.values().forEach(tradeList::remove);
+            registeredTradeListeners.clear();
+        }
+        if (activeOiInstruments.isEmpty()) {
+            List<OnNextListener<OpenInterestWrapper>> oiList = context.getOnOpenInterestListeners();
+            registeredOiListeners.values().forEach(oiList::remove);
+            registeredOiListeners.clear();
         }
     }
 
-    private void registerTradeListenerIfAbsent(Set<Instrument> instruments, OnNextListener<TradeWrapper> listener) {
-        boolean isNew = false;
+    /**
+     * Регистрирует делегат сделок для пользовательского слушателя.
+     * Если для данного слушателя делегат уже есть, он переиспользуется (идемпотентность).
+     * Делегат динамически фильтрует входящие сделки по текущему {@code activeTradeInstruments}.
+     *
+     * @param instruments     набор инструментов, добавляемых к активным
+     * @param userListener    пользовательский слушатель
+     */
+    private void registerTradeDelegate(Set<Instrument> instruments, OnNextListener<TradeWrapper> userListener) {
+        boolean anyNew = false;
         for (Instrument instrument : instruments) {
-            if (activeTradeInstruments.add(instrument)) isNew = true;
+            if (activeTradeInstruments.add(instrument)) anyNew = true;
         }
-        if (isNew) addWrapperListener(context.getOnTradeListeners(), listener);
+        if (!anyNew) return;
+
+        OnNextListener<TradeWrapper> delegate = registeredTradeListeners.computeIfAbsent(
+                userListener,
+                ul -> trade -> {
+                    Instrument tradeInstrument = InstrumentMapper.map(trade.getOriginal());
+                    boolean active = activeTradeInstruments.stream().anyMatch(tradeInstrument::sharesIdWith);
+                    if (active) ul.onNext(trade);
+                }
+        );
+        addWrapperListener(context.getOnTradeListeners(), delegate);
     }
 
-    private void registerOiListenerIfAbsent(Set<Instrument> instruments, OnNextListener<OpenInterestWrapper> listener) {
-        boolean isNew = false;
+    /**
+     * Регистрирует делегат открытого интереса для пользовательского слушателя.
+     * Если для данного слушателя делегат уже есть, он переиспользуется (идемпотентность).
+     * Делегат динамически фильтрует входящие события по текущему {@code activeOiInstruments}.
+     *
+     * @param instruments     набор инструментов, добавляемых к активным
+     * @param userListener    пользовательский слушатель
+     */
+    private void registerOiDelegate(Set<Instrument> instruments, OnNextListener<OpenInterestWrapper> userListener) {
+        boolean anyNew = false;
         for (Instrument instrument : instruments) {
-            if (activeOiInstruments.add(instrument)) isNew = true;
+            if (activeOiInstruments.add(instrument)) anyNew = true;
         }
-        if (isNew) addWrapperListener(context.getOnOpenInterestListeners(), listener);
+        if (!anyNew) return;
+
+        OnNextListener<OpenInterestWrapper> delegate = registeredOiListeners.computeIfAbsent(
+                userListener,
+                ul -> oi -> {
+                    Instrument oiInstrument = InstrumentMapper.map(oi.getOriginal());
+                    boolean active = activeOiInstruments.stream().anyMatch(oiInstrument::sharesIdWith);
+                    if (active) ul.onNext(oi);
+                }
+        );
+        addWrapperListener(context.getOnOpenInterestListeners(), delegate);
+    }
+
+    /**
+     * Очищает все реестры делегатов и удаляет их из context.
+     * Вызывается при остановке менеджера.
+     */
+    private void clearAllDelegates() {
+        List<OnNextListener<TradeWrapper>> tradeList = context.getOnTradeListeners();
+        registeredTradeListeners.values().forEach(tradeList::remove);
+        registeredTradeListeners.clear();
+
+        List<OnNextListener<OpenInterestWrapper>> oiList = context.getOnOpenInterestListeners();
+        registeredOiListeners.values().forEach(oiList::remove);
+        registeredOiListeners.clear();
+
+        activeTradeInstruments.clear();
+        activeOiInstruments.clear();
     }
 }

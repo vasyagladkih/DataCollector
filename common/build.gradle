@@ -1,6 +1,5 @@
 plugins {
     id 'java-library'
-    alias(libs.plugins.openapi.processor)
 }
 
 group = 'ru'
@@ -38,23 +37,3 @@ dependencies {
 test {
     useJUnitPlatform()
 }
-
-openapiProcessor {
-    apiPath layout.projectDirectory.file("src/main/resources/openapi.yaml")
-
-    spring {
-        processor "${libs.openapi.processor.spring.get()}"
-        targetDir layout.buildDirectory.dir("generated/src/main/java")
-        mapping layout.projectDirectory.file("src/main/resources/mapping.yaml")
-    }
-}
-
-sourceSets {
-    main {
-        java {
-            srcDir "$buildDir/generated/src/main/java"
-        }
-    }
-}
-
-compileJava.dependsOn 'processSpring'

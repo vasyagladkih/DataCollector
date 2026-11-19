@@ -9,6 +9,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import ru.datacollector.dto.CreateSubscriptionRequest;
+import ru.datacollector.dto.ResolvedSubscriptionDto;
 import ru.datacollector.dto.SubscriptionResponse;
 import ru.datacollector.exception.IllegalSubscriptionStateException;
 import ru.datacollector.exception.SymbolNotFoundException;
@@ -56,12 +57,14 @@ class SubscriptionServiceTest {
 
     private static final Long TEST_ID = 1L;
     private static final Long TEST_ID_2 = 2L;
-    private static final String EXCHANGE = "MOEX";
+    private static final String CLASS_CODE = "TQBR";
     private static final String CHANNEL = "trades";
-    private static final String SYMBOL = "BBG004730N88";
-    private static final String SYMBOL_2 = "SBER";
-    private static final Instrument INSTRUMENT = new Instrument(SYMBOL);
-    private static final Instrument INSTRUMENT_2 = new Instrument(SYMBOL_2);
+    private static final String TICKER = "SBER";
+    private static final String INSTRUMENT_UID = "uid-sber-1";
+    private static final String TICKER_2 = "GAZP";
+    private static final String INSTRUMENT_UID_2 = "uid-gazp-2";
+    private static final Instrument INSTRUMENT = new Instrument(INSTRUMENT_UID);
+    private static final Instrument INSTRUMENT_2 = new Instrument(INSTRUMENT_UID_2);
     private static final Instant TEST_TIMESTAMP = Instant.parse("2026-01-01T10:00:00Z");
     private static final String ERROR_MESSAGE = "Network timeout";
     private static final String REJECTED_BY_EXCHANGE = "Subscription rejected by exchange";
@@ -86,12 +89,14 @@ class SubscriptionServiceTest {
 
     @BeforeEach
     void setUp() {
-        lenient().when(tinvestService.resolve(any())).thenAnswer(invocation -> {
-            String symbol = invocation.getArgument(0);
+        lenient().when(tinvestService.resolve(any(), any())).thenAnswer(invocation -> {
+            String classCode = invocation.getArgument(0);
+            String ticker = invocation.getArgument(1);
+            String uid = TICKER_2.equalsIgnoreCase(ticker) ? INSTRUMENT_UID_2 : INSTRUMENT_UID;
             return new InstrumentEntity(
-                    symbol,
-                    symbol,
-                    "TQBR",
+                    uid,
+                    ticker.toUpperCase(),
+                    classCode.toUpperCase(),
                     "share",
                     "Test",
                     1,
@@ -105,9 +110,10 @@ class SubscriptionServiceTest {
     private SubscriptionEntity createEntity(Status status, int refCount) {
         return new SubscriptionEntity(
                 TEST_ID,
-                EXCHANGE,
+                CLASS_CODE,
                 CHANNEL,
-                SYMBOL,
+                TICKER,
+                INSTRUMENT_UID,
                 status,
                 null,
                 TEST_TIMESTAMP,
@@ -119,9 +125,9 @@ class SubscriptionServiceTest {
     private SubscriptionResponse createResponse(Status status) {
         return new SubscriptionResponse(
                 TEST_ID,
-                EXCHANGE,
+                CLASS_CODE,
                 CHANNEL,
-                SYMBOL,
+                TICKER,
                 status.name(),
                 null,
                 TEST_TIMESTAMP,
@@ -136,11 +142,12 @@ class SubscriptionServiceTest {
     @Test
     @DisplayName("1. subscribe: для первого клиента (refCount = 1) запускает сетевой стрим к бирже")
     void subscribe_whenFirstClient_startsStreamSubscription() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity entity = createEntity(Status.CONNECTING, 1);
         SubscriptionResponse expectedResponse = createResponse(Status.CONNECTING);
 
-        when(storageService.getOrCreate(request)).thenReturn(entity);
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(entity);
         when(mapper.toDto(entity)).thenReturn(expectedResponse);
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(new CompletableFuture<>());
@@ -148,7 +155,7 @@ class SubscriptionServiceTest {
         SubscriptionResponse actual = subscriptionService.subscribe(request);
 
         assertThat(actual).isEqualTo(expectedResponse);
-        verify(storageService).getOrCreate(request);
+        verify(storageService).getOrCreate(resolvedDto);
         verify(mapper).toDto(entity);
         verify(marketDataStreamManager).subscribeTradeAsync(
                 eq(INSTRUMENT),
@@ -163,17 +170,18 @@ class SubscriptionServiceTest {
     @Test
     @DisplayName("2. subscribe: для повторного клиента (refCount > 1) не запускает стрим повторно")
     void subscribe_whenSubsequentClient_doesNotStartStreamSubscription() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity entity = createEntity(Status.ACTIVE, 2);
         SubscriptionResponse expectedResponse = createResponse(Status.ACTIVE);
 
-        when(storageService.getOrCreate(request)).thenReturn(entity);
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(entity);
         when(mapper.toDto(entity)).thenReturn(expectedResponse);
 
         SubscriptionResponse actual = subscriptionService.subscribe(request);
 
         assertThat(actual).isEqualTo(expectedResponse);
-        verify(storageService).getOrCreate(request);
+        verify(storageService).getOrCreate(resolvedDto);
         verify(mapper).toDto(entity);
         verify(marketDataStreamManager, never()).subscribeTradeAsync(any(), any(), anyBoolean(), any(), any());
         verifyNoMoreInteractions(storageService, mapper, marketDataStreamManager);
@@ -182,16 +190,17 @@ class SubscriptionServiceTest {
     @Test
     @DisplayName("3. subscribe: при успешном подтверждении биржей (OK) переводит подписку в ACTIVE")
     void subscribe_whenStreamSucceeds_marksActiveInStorage() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity entity = createEntity(Status.CONNECTING, 1);
 
-        when(storageService.getOrCreate(request)).thenReturn(entity);
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(entity);
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(SubscriptionStatus.OK));
 
         subscriptionService.subscribe(request);
 
-        verify(storageService).getOrCreate(request);
+        verify(storageService).getOrCreate(resolvedDto);
         verify(storageService).markActive(TEST_ID);
         verify(storageService, never()).markFailed(any(), any());
         verify(mapper).toDto(entity);
@@ -208,16 +217,17 @@ class SubscriptionServiceTest {
     @Test
     @DisplayName("4. subscribe: при отклонении подписки биржей переводит подписку в FAILED")
     void subscribe_whenStreamRejectedByExchange_marksFailedInStorage() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity entity = createEntity(Status.CONNECTING, 1);
 
-        when(storageService.getOrCreate(request)).thenReturn(entity);
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(entity);
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(SubscriptionStatus.ERROR));
 
         subscriptionService.subscribe(request);
 
-        verify(storageService).getOrCreate(request);
+        verify(storageService).getOrCreate(resolvedDto);
         verify(storageService).markFailed(TEST_ID, REJECTED_BY_EXCHANGE);
         verify(storageService, never()).markActive(any());
         verify(mapper).toDto(entity);
@@ -234,16 +244,17 @@ class SubscriptionServiceTest {
     @Test
     @DisplayName("5. subscribe: при сетевом сбое gRPC-стрима переводит подписку в FAILED")
     void subscribe_whenStreamCompletesExceptionally_marksFailedInStorage() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity entity = createEntity(Status.CONNECTING, 1);
 
-        when(storageService.getOrCreate(request)).thenReturn(entity);
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(entity);
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(CompletableFuture.failedFuture(new RuntimeException(ERROR_MESSAGE)));
 
         subscriptionService.subscribe(request);
 
-        verify(storageService).getOrCreate(request);
+        verify(storageService).getOrCreate(resolvedDto);
         verify(storageService).markFailed(TEST_ID, ERROR_MESSAGE);
         verify(storageService, never()).markActive(any());
         verify(mapper).toDto(entity);
@@ -306,7 +317,7 @@ class SubscriptionServiceTest {
     // =========================================================================
 
     @Test
-    @DisplayName("8. restart: для сбойной подписки переводит статус в хранилище и запускает стрим")
+    @DisplayName("8. restart: для сбойной подписки переводит статус в хранилище и запускает стрим без вызова TinvestService")
     void restart_whenValid_restartsStreamSubscription() {
         SubscriptionEntity entity = createEntity(Status.CONNECTING, 1);
         SubscriptionResponse expectedResponse = createResponse(Status.CONNECTING);
@@ -319,6 +330,7 @@ class SubscriptionServiceTest {
         SubscriptionResponse actual = subscriptionService.restart(TEST_ID);
 
         assertThat(actual).isEqualTo(expectedResponse);
+        verifyNoInteractions(tinvestService);
         verify(storageService).markRestarting(TEST_ID);
         verify(mapper).toDto(entity);
         verify(marketDataStreamManager).subscribeTradeAsync(
@@ -357,6 +369,7 @@ class SubscriptionServiceTest {
 
         subscriptionService.recover(emptyList);
 
+        verifyNoInteractions(tinvestService);
         verify(marketDataStreamManager, never()).subscribeTradesBatchAsync(any(), any(), anyBoolean(), any(), any());
         verifyNoMoreInteractions(storageService, mapper, marketDataStreamManager);
     }
@@ -369,6 +382,7 @@ class SubscriptionServiceTest {
 
         subscriptionService.recover(List.of(entity));
 
+        verifyNoInteractions(tinvestService);
         verify(marketDataStreamManager).isSubscribedTrades(INSTRUMENT);
         verify(marketDataStreamManager, never()).subscribeTradesBatchAsync(any(), any(), anyBoolean(), any(), any());
         verifyNoMoreInteractions(storageService, mapper, marketDataStreamManager);
@@ -379,24 +393,25 @@ class SubscriptionServiceTest {
     void recover_whenBatchSubscribedSuccessfully_marksAllActive() {
         SubscriptionEntity entity1 = createEntity(Status.CONNECTING, 1);
         SubscriptionEntity entity2 = new SubscriptionEntity(
-                TEST_ID_2, EXCHANGE, CHANNEL, SYMBOL_2, Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
+                TEST_ID_2, CLASS_CODE, CHANNEL, TICKER_2, INSTRUMENT_UID_2,
+                Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
         );
 
         when(marketDataStreamManager.isSubscribedTrades(any())).thenReturn(false);
 
         var realisticResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
                 .addTradeSubscriptions(TradeSubscription.newBuilder()
-                        .setFigi(SYMBOL)
-                        .setInstrumentUid("test-uid-1")
-                        .setTicker("SBER")
-                        .setClassCode("TQBR")
+                        .setFigi("BBG004730N88")
+                        .setInstrumentUid(INSTRUMENT_UID)
+                        .setTicker(TICKER)
+                        .setClassCode(CLASS_CODE)
                         .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
                         .build())
                 .addTradeSubscriptions(TradeSubscription.newBuilder()
-                        .setFigi(SYMBOL_2)
-                        .setInstrumentUid("test-uid-2")
-                        .setTicker("GAZP")
-                        .setClassCode("TQBR")
+                        .setFigi("BBG004730RP0")
+                        .setInstrumentUid(INSTRUMENT_UID_2)
+                        .setTicker(TICKER_2)
+                        .setClassCode(CLASS_CODE)
                         .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
                         .build())
                 .build());
@@ -405,6 +420,7 @@ class SubscriptionServiceTest {
 
         subscriptionService.recover(List.of(entity1, entity2));
 
+        verifyNoInteractions(tinvestService);
         verify(storageService).markActive(TEST_ID);
         verify(storageService).markActive(TEST_ID_2);
         verify(storageService, never()).markFailed(any(), any());
@@ -416,7 +432,8 @@ class SubscriptionServiceTest {
     void recover_whenPartialFailureInBatch_marksEachAccurately() {
         SubscriptionEntity entity1 = createEntity(Status.CONNECTING, 1);
         SubscriptionEntity entity2 = new SubscriptionEntity(
-                TEST_ID_2, EXCHANGE, CHANNEL, SYMBOL_2, Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
+                TEST_ID_2, CLASS_CODE, CHANNEL, TICKER_2, INSTRUMENT_UID_2,
+                Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
         );
 
         when(marketDataStreamManager.isSubscribedTrades(any())).thenReturn(false);
@@ -434,6 +451,7 @@ class SubscriptionServiceTest {
 
         subscriptionService.recover(List.of(entity1, entity2));
 
+        verifyNoInteractions(tinvestService);
         verify(storageService).markActive(TEST_ID);
         verify(storageService).markFailed(TEST_ID_2, REJECTED_BY_EXCHANGE);
         verifyNoMoreInteractions(storageService, marketDataStreamManager);
@@ -444,7 +462,8 @@ class SubscriptionServiceTest {
     void recover_whenBatchStreamFailsExceptionally_marksAllFailed() {
         SubscriptionEntity entity1 = createEntity(Status.CONNECTING, 1);
         SubscriptionEntity entity2 = new SubscriptionEntity(
-                TEST_ID_2, EXCHANGE, CHANNEL, SYMBOL_2, Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
+                TEST_ID_2, CLASS_CODE, CHANNEL, TICKER_2, INSTRUMENT_UID_2,
+                Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
         );
 
         when(marketDataStreamManager.isSubscribedTrades(any())).thenReturn(false);
@@ -453,6 +472,7 @@ class SubscriptionServiceTest {
 
         subscriptionService.recover(List.of(entity1, entity2));
 
+        verifyNoInteractions(tinvestService);
         verify(storageService).markFailed(TEST_ID, ERROR_MESSAGE);
         verify(storageService).markFailed(TEST_ID_2, ERROR_MESSAGE);
         verify(storageService, never()).markActive(any());
@@ -486,13 +506,13 @@ class SubscriptionServiceTest {
         SubscriptionEntity entity = createEntity(Status.ACTIVE, 1);
         SubscriptionResponse expectedResponse = createResponse(Status.ACTIVE);
 
-        when(storageService.findAll(EXCHANGE, CHANNEL, Status.ACTIVE)).thenReturn(List.of(entity));
+        when(storageService.findAll(CLASS_CODE, CHANNEL, Status.ACTIVE)).thenReturn(List.of(entity));
         when(mapper.toDto(entity)).thenReturn(expectedResponse);
 
-        List<SubscriptionResponse> actual = subscriptionService.findAll(EXCHANGE, CHANNEL, Status.ACTIVE);
+        List<SubscriptionResponse> actual = subscriptionService.findAll(CLASS_CODE, CHANNEL, Status.ACTIVE);
 
         assertThat(actual).containsExactly(expectedResponse);
-        verify(storageService).findAll(EXCHANGE, CHANNEL, Status.ACTIVE);
+        verify(storageService).findAll(CLASS_CODE, CHANNEL, Status.ACTIVE);
         verify(mapper).toDto(entity);
         verifyNoMoreInteractions(storageService, mapper, marketDataStreamManager);
     }
@@ -506,7 +526,8 @@ class SubscriptionServiceTest {
     void recover_whenDuplicateInstrumentsInBatch_deduplicatesBeforeCallingManager() {
         SubscriptionEntity entity1 = createEntity(Status.CONNECTING, 1);
         SubscriptionEntity entity1Dup = new SubscriptionEntity(
-                999L, EXCHANGE, CHANNEL, SYMBOL, Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
+                999L, CLASS_CODE, CHANNEL, TICKER, INSTRUMENT_UID,
+                Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
         );
 
         when(marketDataStreamManager.isSubscribedTrades(INSTRUMENT)).thenReturn(false);
@@ -536,7 +557,8 @@ class SubscriptionServiceTest {
     void recover_whenPartiallySubscribed_onlySubscribesNewInstruments() {
         SubscriptionEntity entity1 = createEntity(Status.ACTIVE, 1);
         SubscriptionEntity entity2 = new SubscriptionEntity(
-                TEST_ID_2, EXCHANGE, CHANNEL, SYMBOL_2, Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
+                TEST_ID_2, CLASS_CODE, CHANNEL, TICKER_2, INSTRUMENT_UID_2,
+                Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
         );
 
         when(marketDataStreamManager.isSubscribedTrades(INSTRUMENT)).thenReturn(true);
@@ -568,16 +590,17 @@ class SubscriptionServiceTest {
     @Test
     @DisplayName("19. subscribe: при завершении фьючера с null-результатом без ошибки переводит подписку в FAILED")
     void subscribe_whenStreamReturnsNullResult_marksFailedInStorage() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity entity = createEntity(Status.CONNECTING, 1);
 
-        when(storageService.getOrCreate(request)).thenReturn(entity);
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(entity);
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         subscriptionService.subscribe(request);
 
-        verify(storageService).getOrCreate(request);
+        verify(storageService).getOrCreate(resolvedDto);
         verify(storageService).markFailed(TEST_ID, REJECTED_BY_EXCHANGE);
         verify(storageService, never()).markActive(any());
         verify(mapper).toDto(entity);
@@ -587,10 +610,11 @@ class SubscriptionServiceTest {
     @Test
     @DisplayName("20. subscribe: зарегистрированные tradeListener и openInterestListener успешно обрабатывают поступающие события")
     void subscribe_listeners_handleIncomingEventsWithoutException() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity entity = createEntity(Status.CONNECTING, 1);
 
-        when(storageService.getOrCreate(request)).thenReturn(entity);
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(entity);
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(new CompletableFuture<>());
 
@@ -609,25 +633,26 @@ class SubscriptionServiceTest {
                 oiCaptor.capture()
         );
 
-        Trade trade = Trade.newBuilder().setInstrumentUid(SYMBOL).build();
+        Trade trade = Trade.newBuilder().setInstrumentUid(INSTRUMENT_UID).build();
         TradeWrapper tradeWrapper = mock(TradeWrapper.class);
         when(tradeWrapper.getOriginal()).thenReturn(trade);
 
         tradeCaptor.getValue().onNext(tradeWrapper);
         oiCaptor.getValue().onNext(mock(OpenInterestWrapper.class));
 
-        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:BBG004730N88"), eq(trade.toByteArray()));
+        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:SBER"), eq(trade.toByteArray()));
     }
 
     @Test
     @DisplayName("21. subscribe: после полной отписки (TERMINATED) повторный запрос успешно поднимает подписку в ACTIVE")
     void subscribe_afterUnsubscribe_successfullyReactivatesStream() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity activeEntity = createEntity(Status.ACTIVE, 1);
         SubscriptionEntity terminatedEntity = createEntity(Status.TERMINATED, 0);
         SubscriptionEntity connectingEntity = createEntity(Status.CONNECTING, 1);
 
-        when(storageService.getOrCreate(request)).thenReturn(activeEntity);
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(activeEntity);
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(SubscriptionStatus.OK));
 
@@ -638,7 +663,7 @@ class SubscriptionServiceTest {
         subscriptionService.unsubscribe(TEST_ID);
         verify(marketDataStreamManager).unsubscribeTrades(Set.of(INSTRUMENT), false, TradeSourceType.TRADE_SOURCE_ALL);
 
-        when(storageService.getOrCreate(request)).thenReturn(connectingEntity);
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(connectingEntity);
         subscriptionService.subscribe(request);
 
         verify(storageService, times(2)).markActive(TEST_ID);
@@ -650,16 +675,16 @@ class SubscriptionServiceTest {
     // =========================================================================
 
     @Test
-    @DisplayName("22. subscribe: при создании подписки с тикером SBER резолвит символ через tinvestService.resolve() и передает UID в стрим и хранилище")
-    void subscribe_whenTickerProvided_resolvesSymbolAndPassesUidToStreamManagerAndStorage() {
-        String ticker = "SBER";
+    @DisplayName("22. subscribe: при создании подписки с тикером SBER резолвит пару (classCode, ticker) и передает ResolvedSubscriptionDto в хранилище")
+    void subscribe_whenTickerProvided_resolvesPairAndPassesDtoToStorageAndUidToStream() {
         String uid = "uid-sber-999";
-        var request = new CreateSubscriptionRequest(EXCHANGE, ticker, CHANNEL);
-        var expectedStorageRequest = new CreateSubscriptionRequest(EXCHANGE, uid, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var expectedStorageDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, uid, CHANNEL);
         var entity = new SubscriptionEntity(
                 TEST_ID,
-                EXCHANGE,
+                CLASS_CODE,
                 CHANNEL,
+                TICKER,
                 uid,
                 Status.CONNECTING,
                 null,
@@ -669,9 +694,9 @@ class SubscriptionServiceTest {
         );
         var expectedResponse = new SubscriptionResponse(
                 TEST_ID,
-                EXCHANGE,
+                CLASS_CODE,
                 CHANNEL,
-                uid,
+                TICKER,
                 Status.CONNECTING.name(),
                 null,
                 TEST_TIMESTAMP,
@@ -679,8 +704,8 @@ class SubscriptionServiceTest {
         );
         var resolved = new InstrumentEntity(
                 uid,
-                ticker,
-                "TQBR",
+                TICKER,
+                CLASS_CODE,
                 "share",
                 "Сбербанк",
                 10,
@@ -689,8 +714,8 @@ class SubscriptionServiceTest {
                 TEST_TIMESTAMP
         );
 
-        when(tinvestService.resolve(ticker)).thenReturn(resolved);
-        when(storageService.getOrCreate(expectedStorageRequest)).thenReturn(entity);
+        when(tinvestService.resolve(CLASS_CODE, TICKER)).thenReturn(resolved);
+        when(storageService.getOrCreate(expectedStorageDto)).thenReturn(entity);
         when(mapper.toDto(entity)).thenReturn(expectedResponse);
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(new CompletableFuture<>());
@@ -698,8 +723,8 @@ class SubscriptionServiceTest {
         SubscriptionResponse actual = subscriptionService.subscribe(request);
 
         assertThat(actual).isEqualTo(expectedResponse);
-        verify(tinvestService).resolve(ticker);
-        verify(storageService).getOrCreate(expectedStorageRequest);
+        verify(tinvestService).resolve(CLASS_CODE, TICKER);
+        verify(storageService).getOrCreate(expectedStorageDto);
         verify(marketDataStreamManager).subscribeTradeAsync(
                 eq(new Instrument(uid)),
                 eq(TradeSourceType.TRADE_SOURCE_ALL),
@@ -712,18 +737,43 @@ class SubscriptionServiceTest {
     @Test
     @DisplayName("23. subscribe: если resolve бросает SymbolNotFoundException, подписка прерывается и стрим не создается")
     void subscribe_whenSymbolNotFound_abortsAndDoesNotCreateStream() {
-        String ticker = "SBER";
-        var request = new CreateSubscriptionRequest(EXCHANGE, ticker, CHANNEL);
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
 
-        when(tinvestService.resolve(ticker)).thenThrow(new SymbolNotFoundException("Инструмент не найден: " + ticker));
+        when(tinvestService.resolve(CLASS_CODE, TICKER))
+                .thenThrow(new SymbolNotFoundException("Инструмент не найден: " + CLASS_CODE + ":" + TICKER));
 
         assertThatThrownBy(() -> subscriptionService.subscribe(request))
                 .isInstanceOf(SymbolNotFoundException.class)
-                .hasMessageContaining("SBER");
+                .hasMessageContaining(TICKER);
 
-        verify(tinvestService).resolve(ticker);
+        verify(tinvestService).resolve(CLASS_CODE, TICKER);
         verifyNoInteractions(marketDataStreamManager);
         verify(storageService, never()).getOrCreate(any());
+    }
+
+    @Test
+    @DisplayName("24. subscribe: передает в хранилище канонические classCode и ticker из InstrumentEntity независимо от регистра запроса")
+    void subscribe_whenLowerCaseInput_passesCanonicalInstrumentFieldsToStorage() {
+        String uid = "uid-sim7-999";
+        var request = new CreateSubscriptionRequest("spbfut", "sim7", CHANNEL);
+        var resolved = new InstrumentEntity(
+                uid, "SiM7", "SPBFUT", "futures", "Si-6.27", 1, "RUB", true, TEST_TIMESTAMP
+        );
+        var expectedDto = new ResolvedSubscriptionDto("SPBFUT", "SiM7", uid, CHANNEL);
+        var entity = new SubscriptionEntity(
+                TEST_ID, "SPBFUT", CHANNEL, "SiM7", uid, Status.CONNECTING, null, TEST_TIMESTAMP, TEST_TIMESTAMP, 1
+        );
+
+        when(tinvestService.resolve("spbfut", "sim7")).thenReturn(resolved);
+        when(storageService.getOrCreate(expectedDto)).thenReturn(entity);
+        when(mapper.toDto(entity)).thenReturn(createResponse(Status.CONNECTING));
+        when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(new CompletableFuture<>());
+
+        subscriptionService.subscribe(request);
+
+        verify(tinvestService).resolve("spbfut", "sim7");
+        verify(storageService).getOrCreate(expectedDto);
     }
 
     // =========================================================================
@@ -731,7 +781,35 @@ class SubscriptionServiceTest {
     // =========================================================================
 
     @Test
-    @DisplayName("24. onTrade: корректно определяет биржу (MOEX/SPB/UNKNOWN) и отправляет сырой protobuf в Kafka")
+    @DisplayName("25. subscribe: повторный subscribe на FAILED-подписку (refCount >= 1) запускает стрим после сброса в CONNECTING")
+    void subscribe_whenResubscribeAfterFailed_startsStreamSubscription() {
+        // upsertAndIncrement вернул CONNECTING с refCount=2 (FAILED-запись сброшена в CONNECTING)
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
+        SubscriptionEntity entityConnecting2 = createEntity(Status.CONNECTING, 2);
+        SubscriptionResponse expectedResponse = createResponse(Status.CONNECTING);
+
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(entityConnecting2);
+        when(mapper.toDto(entityConnecting2)).thenReturn(expectedResponse);
+        when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(SubscriptionStatus.OK));
+
+        SubscriptionResponse actual = subscriptionService.subscribe(request);
+
+        assertThat(actual).isEqualTo(expectedResponse);
+        // Стрим должен быть запущен, так как status == CONNECTING
+        verify(marketDataStreamManager).subscribeTradeAsync(
+                eq(INSTRUMENT),
+                eq(TradeSourceType.TRADE_SOURCE_ALL),
+                eq(false),
+                any(),
+                any()
+        );
+        verify(storageService).markActive(TEST_ID);
+    }
+
+    @Test
+    @DisplayName("26. onTrade: корректно определяет биржу (MOEX/SPB/UNKNOWN) и отправляет сырой protobuf в Kafka")
     void onTrade_correctlyResolvesExchangeAndPublishesToKafka() {
         var tradeMoex = Trade.newBuilder().setInstrumentUid("uid-moex").setClassCode("TQBR").setTicker("SBER").build();
         var tradeSpb = Trade.newBuilder().setInstrumentUid("uid-spb").setClassCode("SPBXM").setTicker("DIOD").build();
@@ -750,7 +828,7 @@ class SubscriptionServiceTest {
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(SubscriptionStatus.OK));
 
-        subscriptionService.subscribe(new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL));
+        subscriptionService.subscribe(new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL));
         verify(marketDataStreamManager).subscribeTradeAsync(any(), any(), anyBoolean(), captor.capture(), any());
 
         OnNextListener<TradeWrapper> listener = captor.getValue();
@@ -761,5 +839,56 @@ class SubscriptionServiceTest {
         verify(kafkaProducer).send(any(), eq("MOEX:TRADE:SBER"), eq(tradeMoex.toByteArray()));
         verify(kafkaProducer).send(any(), eq("SPB:TRADE:DIOD"), eq(tradeSpb.toByteArray()));
         verify(kafkaProducer).send(any(), eq("UNKNOWN:TRADE:TEST"), eq(tradeUnknown.toByteArray()));
+    }
+
+    @Test
+    @DisplayName("27. resolveExchange: SPBDMFUT, MTQR, TQOY определяются как MOEX; SPBXM, SPBHKEX — как SPB; XYZ — UNKNOWN")
+    void resolveExchange_correctlyClassifiesNewClassCodes() {
+        // Настраиваем подписку для захвата слушателя
+        when(storageService.getOrCreate(any())).thenReturn(createEntity(Status.ACTIVE, 1));
+        when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(SubscriptionStatus.OK));
+        subscriptionService.subscribe(new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL));
+
+        ArgumentCaptor<OnNextListener<TradeWrapper>> captor = ArgumentCaptor.captor();
+        verify(marketDataStreamManager).subscribeTradeAsync(any(), any(), anyBoolean(), captor.capture(), any());
+        OnNextListener<TradeWrapper> listener = captor.getValue();
+
+        // SPBDMFUT -> MOEX
+        var wSpbdmfut = mock(TradeWrapper.class);
+        when(wSpbdmfut.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u1").setClassCode("SPBDMFUT").setTicker("T1").build());
+        listener.onNext(wSpbdmfut);
+
+        // MTQR -> MOEX
+        var wMtqr = mock(TradeWrapper.class);
+        when(wMtqr.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u2").setClassCode("MTQR").setTicker("T2").build());
+        listener.onNext(wMtqr);
+
+        // TQOY -> MOEX (startsWith TQ)
+        var wTqoy = mock(TradeWrapper.class);
+        when(wTqoy.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u3").setClassCode("TQOY").setTicker("T3").build());
+        listener.onNext(wTqoy);
+
+        // SPBXM -> SPB
+        var wSpbxm = mock(TradeWrapper.class);
+        when(wSpbxm.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u4").setClassCode("SPBXM").setTicker("T4").build());
+        listener.onNext(wSpbxm);
+
+        // SPBHKEX -> SPB
+        var wSpbhkex = mock(TradeWrapper.class);
+        when(wSpbhkex.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u5").setClassCode("SPBHKEX").setTicker("T5").build());
+        listener.onNext(wSpbhkex);
+
+        // XYZ -> UNKNOWN
+        var wXyz = mock(TradeWrapper.class);
+        when(wXyz.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u6").setClassCode("XYZ").setTicker("T6").build());
+        listener.onNext(wXyz);
+
+        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:T1"), any());
+        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:T2"), any());
+        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:T3"), any());
+        verify(kafkaProducer).send(any(), eq("SPB:TRADE:T4"), any());
+        verify(kafkaProducer).send(any(), eq("SPB:TRADE:T5"), any());
+        verify(kafkaProducer).send(any(), eq("UNKNOWN:TRADE:T6"), any());
     }
 }

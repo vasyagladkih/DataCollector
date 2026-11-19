@@ -6,7 +6,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import ru.datacollector.dto.CreateSubscriptionRequest;
+import ru.datacollector.dto.ResolvedSubscriptionDto;
 import ru.datacollector.exception.IllegalSubscriptionStateException;
 import ru.datacollector.exception.SubscriptionNotFoundException;
 import ru.datacollector.model.Status;
@@ -30,9 +30,10 @@ import static org.mockito.Mockito.when;
 class SubscriptionStorageServiceTest {
 
     private static final Long TEST_ID = 1L;
-    private static final String EXCHANGE = "MOEX";
+    private static final String CLASS_CODE = "TQBR";
     private static final String CHANNEL = "trades";
-    private static final String SYMBOL = "BBG004730N88";
+    private static final String TICKER = "SBER";
+    private static final String INSTRUMENT_UID = "uid-sber-1";
     private static final String ERROR_MESSAGE = "Connection reset by peer";
 
     @Mock
@@ -45,9 +46,10 @@ class SubscriptionStorageServiceTest {
         Instant timestamp = Instant.parse("2026-01-01T10:00:00Z");
         return new SubscriptionEntity(
                 TEST_ID,
-                EXCHANGE,
+                CLASS_CODE,
                 CHANNEL,
-                SYMBOL,
+                TICKER,
+                INSTRUMENT_UID,
                 status,
                 errorMessage,
                 timestamp,
@@ -63,42 +65,44 @@ class SubscriptionStorageServiceTest {
     @Test
     @DisplayName("1. getOrCreate: для нового инструмента создает запись со статусом CONNECTING и refCount = 1")
     void getOrCreate_whenNew_returnsCreated() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var dto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity newEntity = createEntity(Status.CONNECTING, 1, null);
-        when(repository.upsertAndIncrement(EXCHANGE, CHANNEL, SYMBOL)).thenReturn(newEntity);
+        when(repository.upsertAndIncrement(CLASS_CODE, CHANNEL, TICKER, INSTRUMENT_UID)).thenReturn(newEntity);
 
-        SubscriptionEntity result = storageService.getOrCreate(request);
+        SubscriptionEntity result = storageService.getOrCreate(dto);
 
         assertThat(result).isEqualTo(newEntity);
         assertThat(result.id()).isEqualTo(newEntity.id());
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.refCount()).isEqualTo(1);
         assertThat(result.status()).isEqualTo(Status.CONNECTING);
         assertThat(result.errorMessage()).isNull();
-        verify(repository).upsertAndIncrement(EXCHANGE, CHANNEL, SYMBOL);
+        verify(repository).upsertAndIncrement(CLASS_CODE, CHANNEL, TICKER, INSTRUMENT_UID);
         verifyNoMoreInteractions(repository);
     }
 
     @Test
     @DisplayName("2. getOrCreate: при наличии подписки возвращает существующую с увеличенным refCount")
     void getOrCreate_whenExists_returnsIncremented() {
-        var request = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var dto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
         SubscriptionEntity existingEntity = createEntity(Status.ACTIVE, 2, null);
-        when(repository.upsertAndIncrement(EXCHANGE, CHANNEL, SYMBOL)).thenReturn(existingEntity);
+        when(repository.upsertAndIncrement(CLASS_CODE, CHANNEL, TICKER, INSTRUMENT_UID)).thenReturn(existingEntity);
 
-        SubscriptionEntity result = storageService.getOrCreate(request);
+        SubscriptionEntity result = storageService.getOrCreate(dto);
 
         assertThat(result).isEqualTo(existingEntity);
         assertThat(result.id()).isEqualTo(existingEntity.id());
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.refCount()).isEqualTo(2);
         assertThat(result.status()).isEqualTo(Status.ACTIVE);
         assertThat(result.errorMessage()).isNull();
-        verify(repository).upsertAndIncrement(EXCHANGE, CHANNEL, SYMBOL);
+        verify(repository).upsertAndIncrement(CLASS_CODE, CHANNEL, TICKER, INSTRUMENT_UID);
         verifyNoMoreInteractions(repository);
     }
 
@@ -131,12 +135,12 @@ class SubscriptionStorageServiceTest {
     @DisplayName("5. findAll: корректно делегирует фильтры поиска в репозиторий")
     void findAll_shouldDelegateToRepository() {
         List<SubscriptionEntity> expectedList = List.of(createEntity(Status.ACTIVE, 1, null));
-        when(repository.findAll(EXCHANGE, CHANNEL, Status.ACTIVE)).thenReturn(expectedList);
+        when(repository.findAll(CLASS_CODE, CHANNEL, Status.ACTIVE)).thenReturn(expectedList);
 
-        List<SubscriptionEntity> result = storageService.findAll(EXCHANGE, CHANNEL, Status.ACTIVE);
+        List<SubscriptionEntity> result = storageService.findAll(CLASS_CODE, CHANNEL, Status.ACTIVE);
 
         assertThat(result).isEqualTo(expectedList);
-        verify(repository).findAll(EXCHANGE, CHANNEL, Status.ACTIVE);
+        verify(repository).findAll(CLASS_CODE, CHANNEL, Status.ACTIVE);
         verifyNoMoreInteractions(repository);
     }
 
@@ -171,9 +175,10 @@ class SubscriptionStorageServiceTest {
         SubscriptionEntity result = storageService.markActive(TEST_ID);
 
         assertThat(result.id()).isEqualTo(TEST_ID);
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.status()).isEqualTo(Status.ACTIVE);
         assertThat(result.errorMessage()).isNull();
         assertThat(result.refCount()).isEqualTo(1);
@@ -192,9 +197,10 @@ class SubscriptionStorageServiceTest {
         SubscriptionEntity result = storageService.markActive(TEST_ID);
 
         assertThat(result.id()).isEqualTo(TEST_ID);
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.status()).isEqualTo(Status.FAILED);
         assertThat(result.errorMessage()).isEqualTo(ERROR_MESSAGE);
         assertThat(result.refCount()).isEqualTo(1);
@@ -213,9 +219,10 @@ class SubscriptionStorageServiceTest {
         SubscriptionEntity result = storageService.markFailed(TEST_ID, ERROR_MESSAGE);
 
         assertThat(result.id()).isEqualTo(TEST_ID);
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.status()).isEqualTo(Status.FAILED);
         assertThat(result.errorMessage()).isEqualTo(ERROR_MESSAGE);
         assertThat(result.refCount()).isEqualTo(1);
@@ -234,9 +241,10 @@ class SubscriptionStorageServiceTest {
         SubscriptionEntity result = storageService.markFailed(TEST_ID, ERROR_MESSAGE);
 
         assertThat(result.id()).isEqualTo(TEST_ID);
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.status()).isEqualTo(Status.FAILED);
         assertThat(result.errorMessage()).isEqualTo(ERROR_MESSAGE);
         assertThat(result.refCount()).isEqualTo(1);
@@ -255,9 +263,10 @@ class SubscriptionStorageServiceTest {
         SubscriptionEntity result = storageService.markFailed(TEST_ID, ERROR_MESSAGE);
 
         assertThat(result.id()).isEqualTo(TEST_ID);
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.status()).isEqualTo(Status.TERMINATED);
         assertThat(result.errorMessage()).isNull();
         assertThat(result.refCount()).isZero();
@@ -280,9 +289,10 @@ class SubscriptionStorageServiceTest {
         SubscriptionEntity result = storageService.markRestarting(TEST_ID);
 
         assertThat(result.id()).isEqualTo(TEST_ID);
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.status()).isEqualTo(Status.CONNECTING);
         assertThat(result.errorMessage()).isNull();
         assertThat(result.refCount()).isEqualTo(1);
@@ -335,9 +345,10 @@ class SubscriptionStorageServiceTest {
         SubscriptionEntity result = storageService.decrementRefCount(TEST_ID);
 
         assertThat(result.id()).isEqualTo(TEST_ID);
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.refCount()).isEqualTo(2);
         assertThat(result.status()).isEqualTo(Status.ACTIVE);
         assertThat(result.errorMessage()).isNull();
@@ -356,9 +367,10 @@ class SubscriptionStorageServiceTest {
         SubscriptionEntity result = storageService.decrementRefCount(TEST_ID);
 
         assertThat(result.id()).isEqualTo(TEST_ID);
-        assertThat(result.exchange()).isEqualTo(EXCHANGE);
+        assertThat(result.classCode()).isEqualTo(CLASS_CODE);
         assertThat(result.channel()).isEqualTo(CHANNEL);
-        assertThat(result.symbol()).isEqualTo(SYMBOL);
+        assertThat(result.ticker()).isEqualTo(TICKER);
+        assertThat(result.instrumentUid()).isEqualTo(INSTRUMENT_UID);
         assertThat(result.refCount()).isZero();
         assertThat(result.status()).isEqualTo(Status.TERMINATED);
         assertThat(result.errorMessage()).isNull();

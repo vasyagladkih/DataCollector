@@ -38,16 +38,12 @@ public class TradeBatchConsumer {
             batch = "true"
     )
     public void consumeBatch(List<ConsumerRecord<String, byte[]>> records) {
-        if (records == null || records.isEmpty()) {
-            return;
-        }
+        if (records == null || records.isEmpty()) return;
 
         List<MarketTradeRecord> batch = new ArrayList<>(records.size());
         for (ConsumerRecord<String, byte[]> record : records) {
             byte[] payload = record.value();
-            if (payload == null || payload.length == 0) {
-                continue;
-            }
+            if (payload == null || payload.length == 0) continue;
 
             try {
                 Trade trade = Trade.parseFrom(payload);
@@ -77,63 +73,41 @@ public class TradeBatchConsumer {
     }
 
     private String extractExchange(String key) {
-        if (key == null || key.isBlank()) {
-            return "UNKNOWN";
-        }
+        if (key == null || key.isBlank()) return "UNKNOWN";
         int colonIdx = key.indexOf(':');
-        if (colonIdx > 0) {
-            return key.substring(0, colonIdx);
-        }
+        if (colonIdx > 0) return key.substring(0, colonIdx);
         return key;
     }
 
     private String resolveSymbol(Trade trade) {
-        if (!trade.getInstrumentUid().isBlank()) {
-            return trade.getInstrumentUid();
-        }
-        if (!trade.getFigi().isBlank()) {
-            return trade.getFigi();
-        }
-        if (!trade.getTicker().isBlank()) {
-            return trade.getTicker();
-        }
+        if (!trade.getInstrumentUid().isBlank()) return trade.getInstrumentUid();
+        if (!trade.getFigi().isBlank()) return trade.getFigi();
+        if (!trade.getTicker().isBlank()) return trade.getTicker();
         return "UNKNOWN";
     }
 
     private String resolveTicker(String key, Trade trade, String fallbackSymbol) {
-        if (!trade.getTicker().isBlank()) {
-            return trade.getTicker();
-        }
+        if (!trade.getTicker().isBlank()) return trade.getTicker();
         String tickerFromKey = extractTickerFromKey(key);
-        if (!tickerFromKey.isBlank()) {
-            return tickerFromKey;
-        }
+        if (!tickerFromKey.isBlank()) return tickerFromKey;
         return fallbackSymbol;
     }
 
     private String extractTickerFromKey(String key) {
-        if (key == null) {
-            return "";
-        }
+        if (key == null) return "";
         int lastColon = key.lastIndexOf(':');
-        if (lastColon >= 0 && lastColon + 1 < key.length()) {
-            return key.substring(lastColon + 1);
-        }
+        if (lastColon >= 0 && lastColon + 1 < key.length()) return key.substring(lastColon + 1);
         return "";
     }
 
     private BigDecimal convertPrice(Quotation quotation) {
-        if (quotation == null) {
-            return BigDecimal.ZERO;
-        }
+        if (quotation == null) return BigDecimal.ZERO;
         return BigDecimal.valueOf(quotation.getUnits())
                 .add(BigDecimal.valueOf(quotation.getNano(), 9));
     }
 
     private Instant convertTime(Timestamp timestamp) {
-        if (timestamp == null || (timestamp.getSeconds() == 0 && timestamp.getNanos() == 0)) {
-            return Instant.now();
-        }
+        if (timestamp == null || (timestamp.getSeconds() == 0 && timestamp.getNanos() == 0)) return Instant.now();
         return Instant.ofEpochSecond(timestamp.getSeconds(), timestamp.getNanos());
     }
 }

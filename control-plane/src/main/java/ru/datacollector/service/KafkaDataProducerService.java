@@ -14,7 +14,7 @@ public class KafkaDataProducerService {
 
     public void send(String topic, String key, byte[] message) {
         if (message == null || message.length == 0) return;
-        kafkaTemplate.send(topic, key, message).whenComplete((result, ex) -> {
+        kafkaTemplate.send(topic, key, message).whenComplete((_, ex) -> {
             if (ex != null) {
                 log.error("[KAFKA-RAW-ERROR] Ошибка отправки в топик {} с ключом {}: {}", topic, key, ex.getMessage(), ex);
             }

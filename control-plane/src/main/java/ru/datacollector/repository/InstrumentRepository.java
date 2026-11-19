@@ -18,8 +18,11 @@ public interface InstrumentRepository extends CrudRepository<InstrumentEntity, S
     Optional<InstrumentEntity> findById(String instrumentUid);
 
     @SuppressWarnings("SqlResolve")
-    @Query("SELECT * FROM instruments WHERE ticker = :ticker LIMIT 1")
-    Optional<InstrumentEntity> findByTicker(@Param("ticker") String ticker);
+    @Query("SELECT * FROM instruments WHERE UPPER(class_code) = UPPER(:classCode) AND UPPER(ticker) = UPPER(:ticker) LIMIT 1")
+    Optional<InstrumentEntity> findByClassCodeAndTicker(
+            @Param("classCode") String classCode,
+            @Param("ticker") String ticker
+    );
 
     @Override
     List<InstrumentEntity> findAll();

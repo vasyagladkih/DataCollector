@@ -1,5 +1,5 @@
 {
-  "exchange": "MOEX",
-  "symbol": "BBG004730N88",
+  "classCode": "TQBR",
+  "ticker": "SBER",
   "channel": "trades"
 }

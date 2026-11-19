@@ -46,9 +46,9 @@ class SubscriptionControllerTest {
     private static final String JSON_EMPTY_REQUEST = "/json/requests/create-subscription-empty.json";
 
     private static final Long TEST_ID = 1L;
-    private static final String EXCHANGE = "MOEX";
+    private static final String CLASS_CODE = "TQBR";
     private static final String CHANNEL = "trades";
-    private static final String SYMBOL = "BBG004730N88";
+    private static final String TICKER = "SBER";
     private static final Instant TEST_TIMESTAMP = Instant.parse("2026-01-01T10:00:00Z");
 
     @Autowired
@@ -73,9 +73,9 @@ class SubscriptionControllerTest {
     private SubscriptionResponse createResponse(Status status) {
         return new SubscriptionResponse(
                 TEST_ID,
-                EXCHANGE,
+                CLASS_CODE,
                 CHANNEL,
-                SYMBOL,
+                TICKER,
                 status.name(),
                 null,
                 TEST_TIMESTAMP,
@@ -92,7 +92,7 @@ class SubscriptionControllerTest {
     void subscribe_whenValidRequest_returns201CreatedAndResponse() throws Exception {
         String jsonContent = readJson(JSON_VALID_REQUEST);
         SubscriptionResponse response = createResponse(Status.CONNECTING);
-        var expectedRequest = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var expectedRequest = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
 
         when(subscriptionService.subscribe(expectedRequest)).thenReturn(response);
 
@@ -101,9 +101,10 @@ class SubscriptionControllerTest {
                         .content(jsonContent))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").value(TEST_ID))
-                .andExpect(jsonPath("$.exchange").value(EXCHANGE))
+                .andExpect(jsonPath("$.classCode").value(CLASS_CODE))
                 .andExpect(jsonPath("$.channel").value(CHANNEL))
-                .andExpect(jsonPath("$.symbol").value(SYMBOL))
+                .andExpect(jsonPath("$.ticker").value(TICKER))
+                .andExpect(jsonPath("$.instrumentUid").doesNotExist())
                 .andExpect(jsonPath("$.status").value("CONNECTING"))
                 .andExpect(jsonPath("$.errorMessage").doesNotExist())
                 .andExpect(jsonPath("$.createdAt").value(TEST_TIMESTAMP.toString()))
@@ -149,7 +150,7 @@ class SubscriptionControllerTest {
     @DisplayName("4. POST /api/v1/subscriptions: при SymbolNotFoundException возвращает 400 и SYMBOL_NOT_FOUND")
     void subscribe_whenSymbolNotFound_returns400BadRequest() throws Exception {
         String jsonContent = readJson(JSON_VALID_REQUEST);
-        var expectedRequest = new CreateSubscriptionRequest(EXCHANGE, SYMBOL, CHANNEL);
+        var expectedRequest = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
         when(subscriptionService.subscribe(expectedRequest))
                 .thenThrow(new SymbolNotFoundException("Символ не найден"));
 
@@ -178,9 +179,10 @@ class SubscriptionControllerTest {
         mockMvc.perform(delete(BY_ID_URL, TEST_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(TEST_ID))
-                .andExpect(jsonPath("$.exchange").value(EXCHANGE))
+                .andExpect(jsonPath("$.classCode").value(CLASS_CODE))
                 .andExpect(jsonPath("$.channel").value(CHANNEL))
-                .andExpect(jsonPath("$.symbol").value(SYMBOL))
+                .andExpect(jsonPath("$.ticker").value(TICKER))
+                .andExpect(jsonPath("$.instrumentUid").doesNotExist())
                 .andExpect(jsonPath("$.status").value("TERMINATED"))
                 .andExpect(jsonPath("$.errorMessage").doesNotExist())
                 .andExpect(jsonPath("$.createdAt").value(TEST_TIMESTAMP.toString()))
@@ -221,9 +223,10 @@ class SubscriptionControllerTest {
                 .andExpect(jsonPath("$").isArray())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].id").value(TEST_ID.toString()))
-                .andExpect(jsonPath("$[0].exchange").value(EXCHANGE))
+                .andExpect(jsonPath("$[0].classCode").value(CLASS_CODE))
                 .andExpect(jsonPath("$[0].channel").value(CHANNEL))
-                .andExpect(jsonPath("$[0].symbol").value(SYMBOL))
+                .andExpect(jsonPath("$[0].ticker").value(TICKER))
+                .andExpect(jsonPath("$[0].instrumentUid").doesNotExist())
                 .andExpect(jsonPath("$[0].status").value("ACTIVE"))
                 .andExpect(jsonPath("$[0].createdAt").value(TEST_TIMESTAMP.toString()))
                 .andExpect(jsonPath("$[0].updatedAt").value(TEST_TIMESTAMP.toString()));
@@ -236,24 +239,25 @@ class SubscriptionControllerTest {
     @DisplayName("8. GET /api/v1/subscriptions: с query-параметрами передает фильтры в сервис")
     void getSubscriptions_whenFiltered_passesFiltersAndReturnsList() throws Exception {
         SubscriptionResponse response = createResponse(Status.ACTIVE);
-        when(subscriptionService.findAll(EXCHANGE, CHANNEL, Status.ACTIVE)).thenReturn(List.of(response));
+        when(subscriptionService.findAll(CLASS_CODE, CHANNEL, Status.ACTIVE)).thenReturn(List.of(response));
 
         mockMvc.perform(get(BASE_URL)
-                        .param("exchange", EXCHANGE)
+                        .param("classCode", CLASS_CODE)
                         .param("channel", CHANNEL)
                         .param("status", "ACTIVE"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].id").value(TEST_ID.toString()))
-                .andExpect(jsonPath("$[0].exchange").value(EXCHANGE))
+                .andExpect(jsonPath("$[0].classCode").value(CLASS_CODE))
                 .andExpect(jsonPath("$[0].channel").value(CHANNEL))
-                .andExpect(jsonPath("$[0].symbol").value(SYMBOL))
+                .andExpect(jsonPath("$[0].ticker").value(TICKER))
+                .andExpect(jsonPath("$[0].instrumentUid").doesNotExist())
                 .andExpect(jsonPath("$[0].status").value("ACTIVE"))
                 .andExpect(jsonPath("$[0].createdAt").value(TEST_TIMESTAMP.toString()))
                 .andExpect(jsonPath("$[0].updatedAt").value(TEST_TIMESTAMP.toString()));
 
-        verify(subscriptionService).findAll(EXCHANGE, CHANNEL, Status.ACTIVE);
+        verify(subscriptionService).findAll(CLASS_CODE, CHANNEL, Status.ACTIVE);
         verifyNoMoreInteractions(subscriptionService);
     }
 
@@ -270,9 +274,10 @@ class SubscriptionControllerTest {
         mockMvc.perform(get(BY_ID_URL, TEST_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(TEST_ID))
-                .andExpect(jsonPath("$.exchange").value(EXCHANGE))
+                .andExpect(jsonPath("$.classCode").value(CLASS_CODE))
                 .andExpect(jsonPath("$.channel").value(CHANNEL))
-                .andExpect(jsonPath("$.symbol").value(SYMBOL))
+                .andExpect(jsonPath("$.ticker").value(TICKER))
+                .andExpect(jsonPath("$.instrumentUid").doesNotExist())
                 .andExpect(jsonPath("$.status").value("ACTIVE"))
                 .andExpect(jsonPath("$.errorMessage").doesNotExist())
                 .andExpect(jsonPath("$.createdAt").value(TEST_TIMESTAMP.toString()))
@@ -311,9 +316,10 @@ class SubscriptionControllerTest {
         mockMvc.perform(post(RESTART_URL, TEST_ID))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(TEST_ID))
-                .andExpect(jsonPath("$.exchange").value(EXCHANGE))
+                .andExpect(jsonPath("$.classCode").value(CLASS_CODE))
                 .andExpect(jsonPath("$.channel").value(CHANNEL))
-                .andExpect(jsonPath("$.symbol").value(SYMBOL))
+                .andExpect(jsonPath("$.ticker").value(TICKER))
+                .andExpect(jsonPath("$.instrumentUid").doesNotExist())
                 .andExpect(jsonPath("$.status").value("CONNECTING"))
                 .andExpect(jsonPath("$.errorMessage").doesNotExist())
                 .andExpect(jsonPath("$.createdAt").value(TEST_TIMESTAMP.toString()))
@@ -354,6 +360,64 @@ class SubscriptionControllerTest {
                 .andExpect(jsonPath("$.length()").value(0));
 
         verify(subscriptionService).findAll(null, null, null);
+        verifyNoMoreInteractions(subscriptionService);
+    }
+
+    @Test
+    @DisplayName("14. POST /api/v1/subscriptions: при пустых/пробельных строках (@NotBlank) возвращает 400 VALIDATION_FAILED")
+    void subscribe_whenBlankFields_returns400BadRequestValidationFailed() throws Exception {
+        String blankJson = "{\"classCode\":\" \",\"ticker\":\"\",\"channel\":\"trades\"}";
+
+        mockMvc.perform(post(BASE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(blankJson))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.message").isNotEmpty());
+
+        verifyNoMoreInteractions(subscriptionService);
+    }
+
+    @Test
+    @DisplayName("15. POST /api/v1/subscriptions: при битом JSON возвращает 400 INVALID_REQUEST_BODY")
+    void subscribe_whenMalformedJson_returns400InvalidRequestBody() throws Exception {
+        mockMvc.perform(post(BASE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{invalid json"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("INVALID_REQUEST_BODY"))
+                .andExpect(jsonPath("$.message").value("Некорректный формат тела запроса"));
+
+        verifyNoMoreInteractions(subscriptionService);
+    }
+
+    @Test
+    @DisplayName("16. GET /api/v1/subscriptions: при невалидном enum status возвращает 400 INVALID_PARAMETER")
+    void getSubscriptions_whenInvalidStatusEnum_returns400InvalidParameter() throws Exception {
+        mockMvc.perform(get(BASE_URL)
+                        .param("status", "INVALID"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("INVALID_PARAMETER"))
+                .andExpect(jsonPath("$.message").value("Некорректное значение параметра 'status': INVALID"));
+
+        verifyNoMoreInteractions(subscriptionService);
+    }
+
+    @Test
+    @DisplayName("17. GET /api/v1/subscriptions/{id}: при нечисловом id возвращает 400 INVALID_PARAMETER")
+    void getById_whenNonNumericId_returns400InvalidParameter() throws Exception {
+        mockMvc.perform(get(BY_ID_URL, "abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.timestamp").isNotEmpty())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("INVALID_PARAMETER"))
+                .andExpect(jsonPath("$.message").value("Некорректное значение параметра 'id': abc"));
+
         verifyNoMoreInteractions(subscriptionService);
     }
 }

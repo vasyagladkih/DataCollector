@@ -15,11 +15,11 @@ import java.util.Optional;
 public interface SubscriptionRepository extends CrudRepository<SubscriptionEntity, Long> {
 
     @Query("SELECT * FROM subscriptions WHERE " +
-           "(CAST(:exchange AS text) IS NULL OR exchange = :exchange) AND " +
+           "(CAST(:classCode AS text) IS NULL OR UPPER(class_code) = UPPER(:classCode)) AND " +
            "(CAST(:channel AS text) IS NULL OR channel = :channel) AND " +
            "(CAST(:status AS text) IS NULL OR status = :status)")
     List<SubscriptionEntity> findAll(
-            @Param("exchange") String exchange,
+            @Param("classCode") String classCode,
             @Param("channel") String channel,
             @Param("status") Status status
     );
@@ -32,27 +32,29 @@ public interface SubscriptionRepository extends CrudRepository<SubscriptionEntit
 
     @Query("""
         INSERT INTO subscriptions (
-            exchange, channel, symbol, status, error_message, ref_count, created_at, updated_at
+            class_code, channel, ticker, instrument_uid, status, error_message, ref_count, created_at, updated_at
         ) VALUES (
-            :exchange, :channel, :symbol, 'CONNECTING', NULL, 1, NOW(), NOW()
+            :classCode, :channel, :ticker, :instrumentUid, 'CONNECTING', NULL, 1, NOW(), NOW()
         )
-        ON CONFLICT (exchange, channel, symbol)
+        ON CONFLICT (class_code, channel, instrument_uid)
         DO UPDATE SET
+            ticker = EXCLUDED.ticker,
             ref_count = subscriptions.ref_count + 1,
             status = CASE
-                WHEN subscriptions.ref_count = 0 OR subscriptions.status = 'TERMINATED' THEN 'CONNECTING'
+                WHEN subscriptions.ref_count = 0 OR subscriptions.status IN ('TERMINATED', 'FAILED') THEN 'CONNECTING'
                 ELSE subscriptions.status
             END,
             error_message = CASE
-                WHEN subscriptions.ref_count = 0 OR subscriptions.status = 'TERMINATED' THEN NULL
+                WHEN subscriptions.ref_count = 0 OR subscriptions.status IN ('TERMINATED', 'FAILED') THEN NULL
                 ELSE subscriptions.error_message
             END,
             updated_at = NOW()
         RETURNING *
     """)
     SubscriptionEntity upsertAndIncrement(
-            @Param("exchange") String exchange,
+            @Param("classCode") String classCode,
             @Param("channel") String channel,
-            @Param("symbol") String symbol
+            @Param("ticker") String ticker,
+            @Param("instrumentUid") String instrumentUid
     );
 }

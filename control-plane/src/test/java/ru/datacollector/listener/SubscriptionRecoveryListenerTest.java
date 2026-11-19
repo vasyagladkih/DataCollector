@@ -31,10 +31,12 @@ class SubscriptionRecoveryListenerTest {
 
     private static final Long TEST_ID = 1L;
     private static final Long TEST_ID_2 = 2L;
-    private static final String EXCHANGE = "MOEX";
+    private static final String CLASS_CODE = "TQBR";
     private static final String CHANNEL = "trades";
-    private static final String SYMBOL = "BBG004730N88";
-    private static final String SYMBOL_2 = "SBER";
+    private static final String TICKER = "SBER";
+    private static final String TICKER_2 = "GAZP";
+    private static final String UID = "uid-sber-1";
+    private static final String UID_2 = "uid-gazp-2";
     private static final Instant TEST_TIMESTAMP = Instant.parse("2026-01-01T10:00:00Z");
 
     @Mock
@@ -46,12 +48,13 @@ class SubscriptionRecoveryListenerTest {
     @InjectMocks
     private SubscriptionRecoveryListener recoveryListener;
 
-    private SubscriptionEntity createEntity(Long id, String symbol) {
+    private SubscriptionEntity createEntity(Long id, String ticker, String instrumentUid) {
         return new SubscriptionEntity(
                 id,
-                EXCHANGE,
+                CLASS_CODE,
                 CHANNEL,
-                symbol,
+                ticker,
+                instrumentUid,
                 Status.CONNECTING,
                 null,
                 TEST_TIMESTAMP,
@@ -63,8 +66,8 @@ class SubscriptionRecoveryListenerTest {
     @Test
     @DisplayName("1. onApplicationReady: извлекает незавершенные подписки из хранилища и передает в SubscriptionService")
     void onApplicationReady_whenPendingSubscriptionsExist_passesThemToSubscriptionService() {
-        SubscriptionEntity entity1 = createEntity(TEST_ID, SYMBOL);
-        SubscriptionEntity entity2 = createEntity(TEST_ID_2, SYMBOL_2);
+        SubscriptionEntity entity1 = createEntity(TEST_ID, TICKER, UID);
+        SubscriptionEntity entity2 = createEntity(TEST_ID_2, TICKER_2, UID_2);
         List<SubscriptionEntity> pending = List.of(entity1, entity2);
 
         when(storageService.findPendingRecovery()).thenReturn(pending);

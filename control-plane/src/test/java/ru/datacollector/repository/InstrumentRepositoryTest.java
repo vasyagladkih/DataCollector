@@ -145,22 +145,23 @@ class InstrumentRepositoryTest {
     }
 
     @Test
-    @DisplayName("5. findByTicker: при наличии инструмента возвращает сущность")
-    void findByTicker_whenExists_returnsInstrument() {
+    @DisplayName("5. findByClassCodeAndTicker: при наличии инструмента возвращает сущность")
+    void findByClassCodeAndTicker_whenExists_returnsInstrument() {
         InstrumentEntity entity = createEntity("uid-gazp-1", "GAZP", "Газпром", true);
         repository.upsert(entity);
 
-        Optional<InstrumentEntity> found = repository.findByTicker("GAZP");
+        Optional<InstrumentEntity> found = repository.findByClassCodeAndTicker("TQBR", "GAZP");
 
         assertThat(found).isPresent();
         assertThat(found.get().instrumentUid()).isEqualTo("uid-gazp-1");
+        assertThat(found.get().classCode()).isEqualTo("TQBR");
         assertThat(found.get().ticker()).isEqualTo("GAZP");
     }
 
     @Test
-    @DisplayName("6. findByTicker: при отсутствии инструмента возвращает пустой Optional")
-    void findByTicker_whenNotExists_returnsEmpty() {
-        Optional<InstrumentEntity> found = repository.findByTicker("NON_EXISTING_TICKER");
+    @DisplayName("6. findByClassCodeAndTicker: при отсутствии инструмента возвращает пустой Optional")
+    void findByClassCodeAndTicker_whenNotExists_returnsEmpty() {
+        Optional<InstrumentEntity> found = repository.findByClassCodeAndTicker("TQBR", "NON_EXISTING_TICKER");
 
         assertThat(found).isEmpty();
     }
@@ -212,5 +213,46 @@ class InstrumentRepositoryTest {
                 .filter(e -> concurrentUid.equals(e.instrumentUid()))
                 .count();
         assertThat(countForUid).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("8. findByClassCodeAndTicker: различает одинаковый тикер в разных режимах торгов (TQCB vs TQOY)")
+    void findByClassCodeAndTicker_whenSameTickerDifferentClassCodes_returnsExactMatch() {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        InstrumentEntity tqcb = new InstrumentEntity(
+                "uid-rusal-rub", "RU000A105104", "TQCB", "bond", "РУСАЛ БО-05", 1, "rub", true, now
+        );
+        InstrumentEntity tqoy = new InstrumentEntity(
+                "uid-rusal-cny", "RU000A105104", "TQOY", "bond", "РУСАЛ БО-05", 1, "cny", true, now
+        );
+        repository.upsertAll(List.of(tqcb, tqoy));
+
+        Optional<InstrumentEntity> foundRub = repository.findByClassCodeAndTicker("TQCB", "RU000A105104");
+        Optional<InstrumentEntity> foundCny = repository.findByClassCodeAndTicker("TQOY", "RU000A105104");
+
+        assertThat(foundRub).isPresent();
+        assertThat(foundRub.get().instrumentUid()).isEqualTo("uid-rusal-rub");
+        assertThat(foundRub.get().classCode()).isEqualTo("TQCB");
+
+        assertThat(foundCny).isPresent();
+        assertThat(foundCny.get().instrumentUid()).isEqualTo("uid-rusal-cny");
+        assertThat(foundCny.get().classCode()).isEqualTo("TQOY");
+    }
+
+    @Test
+    @DisplayName("9. findByClassCodeAndTicker: выполняет регистронезависимый поиск (spbfut / sim7 -> SiM7)")
+    void findByClassCodeAndTicker_isCaseInsensitive() {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        InstrumentEntity future = new InstrumentEntity(
+                "uid-sim7", "SiM7", "SPBFUT", "futures", "Si-6.27", 1, "rub", true, now
+        );
+        repository.upsert(future);
+
+        Optional<InstrumentEntity> found = repository.findByClassCodeAndTicker("spbfut", "sim7");
+
+        assertThat(found).isPresent();
+        assertThat(found.get().instrumentUid()).isEqualTo("uid-sim7");
+        assertThat(found.get().classCode()).isEqualTo("SPBFUT");
+        assertThat(found.get().ticker()).isEqualTo("SiM7");
     }
 }

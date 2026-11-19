@@ -1,10 +1,10 @@
 package ru.datacollector.service;
 
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import ru.datacollector.dto.CreateSubscriptionRequest;
+import ru.datacollector.dto.ResolvedSubscriptionDto;
 import ru.datacollector.dto.SubscriptionResponse;
 import ru.datacollector.mapper.SubscriptionMapper;
 import ru.datacollector.model.Status;
@@ -21,12 +21,12 @@ import ru.ttech.piapi.core.impl.marketdata.wrapper.OpenInterestWrapper;
 import ru.ttech.piapi.core.impl.marketdata.wrapper.TradeWrapper;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
-@Slf4j
 @RequiredArgsConstructor
 @Service
 public class SubscriptionService {
@@ -42,6 +42,9 @@ public class SubscriptionService {
     private final DataCollectorMarketDataStreamManager marketDataStreamManager;
     private final TinvestService tinvestService;
     private static final OnNextListener<OpenInterestWrapper> openInterestStubListener = _ -> {};
+    private static final Set<String> MOEX_CLASS_CODES = Set.of(
+            "SPBFUT", "SPBDMFUT", "CETS", "MTQR", "PSAU", "PSOB"
+    );
 
     private final OnNextListener<TradeWrapper> tradeListener = this::onTrade;
 
@@ -58,25 +61,26 @@ public class SubscriptionService {
         return resolveExchange(classCode) + ":TRADE:" + ticker;
     }
 
-    private String resolveExchange(String classCode) {
+    private static String resolveExchange(String classCode) {
         if (classCode == null || classCode.isBlank()) return "UNKNOWN";
-        if ("SPBFUT".equals(classCode) || classCode.startsWith("TQ") || "CETS".equals(classCode)) return "MOEX";
-        if (classCode.startsWith("SPB") || classCode.startsWith("SPHK")) return "SPB";
+        String normalized = classCode.trim().toUpperCase(Locale.ROOT);
+        if (MOEX_CLASS_CODES.contains(normalized) || normalized.startsWith("TQ")) return "MOEX";
+        if (normalized.startsWith("SPB") || normalized.startsWith("SPHK")) return "SPB";
         return "UNKNOWN";
     }
 
     public SubscriptionResponse subscribe(CreateSubscriptionRequest request) {
-        InstrumentEntity instrument = tinvestService.resolve(request.symbol());
+        InstrumentEntity instrument = tinvestService.resolve(request.classCode(), request.ticker());
 
-        partitionKeyCache.putIfAbsent(instrument.instrumentUid(), buildPartitionKey(instrument.classCode(), instrument.ticker()));
-
-        CreateSubscriptionRequest targetRequest = new CreateSubscriptionRequest(
-                request.exchange(),
+        ResolvedSubscriptionDto resolvedDto = new ResolvedSubscriptionDto(
+                instrument.classCode(),
+                instrument.ticker(),
                 instrument.instrumentUid(),
                 request.channel()
         );
-        SubscriptionEntity entity = storageService.getOrCreate(targetRequest);
-        if (entity.refCount() == 1) startStreamSubscription(entity);
+        SubscriptionEntity entity = storageService.getOrCreate(resolvedDto);
+        cachePartitionKey(entity);
+        if (entity.refCount() == 1 || entity.status() == Status.CONNECTING) startStreamSubscription(entity);
         return mapper.toDto(entity);
     }
 
@@ -87,19 +91,12 @@ public class SubscriptionService {
      */
     public void recover(List<SubscriptionEntity> entities) {
         Map<Instrument, SubscriptionEntity> targets = entities.stream()
-                .filter(e -> !marketDataStreamManager.isSubscribedTrades(new Instrument(e.symbol())))
-                .collect(Collectors.toMap(e -> new Instrument(e.symbol()), e -> e, (existing, _) -> existing));
+                .filter(e -> !marketDataStreamManager.isSubscribedTrades(new Instrument(e.instrumentUid())))
+                .collect(Collectors.toMap(e -> new Instrument(e.instrumentUid()), e -> e, (existing, _) -> existing));
 
         if (targets.isEmpty()) return;
 
-        for (SubscriptionEntity entity : targets.values()) {
-            try {
-                InstrumentEntity inst = tinvestService.resolve(entity.symbol());
-                partitionKeyCache.putIfAbsent(inst.instrumentUid(), buildPartitionKey(inst.classCode(), inst.ticker()));
-            } catch (Exception e) {
-                log.warn("Не удалось восстановить ключ партиционирования для {}: {}", entity.symbol(), e.getMessage());
-            }
-        }
+        targets.values().forEach(this::cachePartitionKey);
 
         marketDataStreamManager.subscribeTradesBatchAsync(
                 targets.keySet(),
@@ -113,25 +110,20 @@ public class SubscriptionService {
     public SubscriptionResponse unsubscribe(Long id) {
         SubscriptionEntity entity = storageService.decrementRefCount(id);
         if (entity.refCount() <= 0) {
-            var instrument = new Instrument(entity.symbol());
+            var instrument = new Instrument(entity.instrumentUid());
             marketDataStreamManager.unsubscribeTrades(
                     Set.of(instrument),
                     false,
                     TradeSourceType.TRADE_SOURCE_ALL
             );
-            partitionKeyCache.remove(entity.symbol());
+            partitionKeyCache.remove(entity.instrumentUid());
         }
         return mapper.toDto(entity);
     }
 
     public SubscriptionResponse restart(Long id) {
         SubscriptionEntity entity = storageService.markRestarting(id);
-        try {
-            InstrumentEntity inst = tinvestService.resolve(entity.symbol());
-            partitionKeyCache.putIfAbsent(inst.instrumentUid(), buildPartitionKey(inst.classCode(), inst.ticker()));
-        } catch (Exception e) {
-            log.warn("Не удалось восстановить ключ партиционирования для {}: {}", entity.symbol(), e.getMessage());
-        }
+        cachePartitionKey(entity);
         startStreamSubscription(entity);
         return mapper.toDto(entity);
     }
@@ -140,15 +132,24 @@ public class SubscriptionService {
         return mapper.toDto(storageService.findById(id));
     }
 
-    public List<SubscriptionResponse> findAll(String exchange, String channel, Status status) {
-        return storageService.findAll(exchange, channel, status)
+    public List<SubscriptionResponse> findAll(String classCode, String channel, Status status) {
+        return storageService.findAll(classCode, channel, status)
                 .stream()
                 .map(mapper::toDto)
                 .toList();
     }
 
+    private void cachePartitionKey(SubscriptionEntity entity) {
+        if (entity.ticker() != null && !entity.ticker().isBlank()) {
+            partitionKeyCache.putIfAbsent(
+                    entity.instrumentUid(),
+                    buildPartitionKey(entity.classCode(), entity.ticker())
+            );
+        }
+    }
+
     private void startStreamSubscription(SubscriptionEntity entity) {
-        var instrument = new Instrument(entity.symbol());
+        var instrument = new Instrument(entity.instrumentUid());
 
         marketDataStreamManager.subscribeTradeAsync(
                 instrument,

@@ -11,18 +11,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SubscriptionEntityTest {
 
     private static final Long TEST_ID = 1L;
-    private static final String EXCHANGE = "MOEX";
+    private static final String CLASS_CODE = "TQBR";
     private static final String CHANNEL = "trades";
-    private static final String SYMBOL = "BBG004730N88";
+    private static final String TICKER = "SBER";
+    private static final String INSTRUMENT_UID = "uid-sber-1";
     private static final String TEST_ERROR = "Network connection timeout";
 
     private SubscriptionEntity createEntity(Status status, int refCount, String errorMessage) {
         Instant timestamp = Instant.parse("2026-01-01T10:00:00Z");
         return new SubscriptionEntity(
                 TEST_ID,
-                EXCHANGE,
+                CLASS_CODE,
                 CHANNEL,
-                SYMBOL,
+                TICKER,
+                INSTRUMENT_UID,
                 status,
                 errorMessage,
                 timestamp,
@@ -39,9 +41,10 @@ class SubscriptionEntityTest {
         SubscriptionEntity updated = entity.withDecrementedRef();
 
         assertThat(updated.id()).isEqualTo(entity.id());
-        assertThat(updated.exchange()).isEqualTo(entity.exchange());
+        assertThat(updated.classCode()).isEqualTo(entity.classCode());
         assertThat(updated.channel()).isEqualTo(entity.channel());
-        assertThat(updated.symbol()).isEqualTo(entity.symbol());
+        assertThat(updated.ticker()).isEqualTo(entity.ticker());
+        assertThat(updated.instrumentUid()).isEqualTo(entity.instrumentUid());
         assertThat(updated.refCount()).isEqualTo(2);
         assertThat(updated.status()).isEqualTo(Status.ACTIVE);
         assertThat(updated.errorMessage()).isNull();
@@ -57,9 +60,10 @@ class SubscriptionEntityTest {
         SubscriptionEntity updated = entity.withDecrementedRef();
 
         assertThat(updated.id()).isEqualTo(entity.id());
-        assertThat(updated.exchange()).isEqualTo(entity.exchange());
+        assertThat(updated.classCode()).isEqualTo(entity.classCode());
         assertThat(updated.channel()).isEqualTo(entity.channel());
-        assertThat(updated.symbol()).isEqualTo(entity.symbol());
+        assertThat(updated.ticker()).isEqualTo(entity.ticker());
+        assertThat(updated.instrumentUid()).isEqualTo(entity.instrumentUid());
         assertThat(updated.refCount()).isZero();
         assertThat(updated.status()).isEqualTo(Status.TERMINATED);
         assertThat(updated.errorMessage()).isNull();
@@ -75,9 +79,10 @@ class SubscriptionEntityTest {
         SubscriptionEntity updated = entity.withDecrementedRef();
 
         assertThat(updated.id()).isEqualTo(entity.id());
-        assertThat(updated.exchange()).isEqualTo(entity.exchange());
+        assertThat(updated.classCode()).isEqualTo(entity.classCode());
         assertThat(updated.channel()).isEqualTo(entity.channel());
-        assertThat(updated.symbol()).isEqualTo(entity.symbol());
+        assertThat(updated.ticker()).isEqualTo(entity.ticker());
+        assertThat(updated.instrumentUid()).isEqualTo(entity.instrumentUid());
         assertThat(updated.refCount()).isZero();
         assertThat(updated.status()).isEqualTo(Status.TERMINATED);
         assertThat(updated.errorMessage()).isNull();
@@ -92,15 +97,14 @@ class SubscriptionEntityTest {
 
         SubscriptionEntity updated = original.withDecrementedRef();
 
-        // Проверка неизменности оригинала (Java Record immutability)
         assertThat(original.refCount()).isEqualTo(2);
         assertThat(original.status()).isEqualTo(Status.ACTIVE);
 
-        // Проверка идентичности бизнес-полей
         assertThat(updated.id()).isEqualTo(original.id());
-        assertThat(updated.exchange()).isEqualTo(original.exchange());
+        assertThat(updated.classCode()).isEqualTo(original.classCode());
         assertThat(updated.channel()).isEqualTo(original.channel());
-        assertThat(updated.symbol()).isEqualTo(original.symbol());
+        assertThat(updated.ticker()).isEqualTo(original.ticker());
+        assertThat(updated.instrumentUid()).isEqualTo(original.instrumentUid());
         assertThat(updated.createdAt()).isEqualTo(original.createdAt());
         assertThat(updated.updatedAt()).isAfterOrEqualTo(original.updatedAt());
     }
@@ -113,9 +117,10 @@ class SubscriptionEntityTest {
         SubscriptionEntity updated = entity.withActive();
 
         assertThat(updated.id()).isEqualTo(entity.id());
-        assertThat(updated.exchange()).isEqualTo(entity.exchange());
+        assertThat(updated.classCode()).isEqualTo(entity.classCode());
         assertThat(updated.channel()).isEqualTo(entity.channel());
-        assertThat(updated.symbol()).isEqualTo(entity.symbol());
+        assertThat(updated.ticker()).isEqualTo(entity.ticker());
+        assertThat(updated.instrumentUid()).isEqualTo(entity.instrumentUid());
         assertThat(updated.status()).isEqualTo(Status.ACTIVE);
         assertThat(updated.errorMessage()).isNull();
         assertThat(updated.refCount()).isEqualTo(1);
@@ -131,9 +136,10 @@ class SubscriptionEntityTest {
         SubscriptionEntity updated = entity.withFailed(TEST_ERROR);
 
         assertThat(updated.id()).isEqualTo(entity.id());
-        assertThat(updated.exchange()).isEqualTo(entity.exchange());
+        assertThat(updated.classCode()).isEqualTo(entity.classCode());
         assertThat(updated.channel()).isEqualTo(entity.channel());
-        assertThat(updated.symbol()).isEqualTo(entity.symbol());
+        assertThat(updated.ticker()).isEqualTo(entity.ticker());
+        assertThat(updated.instrumentUid()).isEqualTo(entity.instrumentUid());
         assertThat(updated.status()).isEqualTo(Status.FAILED);
         assertThat(updated.errorMessage()).isEqualTo(TEST_ERROR);
         assertThat(updated.refCount()).isEqualTo(1);
@@ -149,9 +155,10 @@ class SubscriptionEntityTest {
         SubscriptionEntity updated = entity.withRestarting();
 
         assertThat(updated.id()).isEqualTo(entity.id());
-        assertThat(updated.exchange()).isEqualTo(entity.exchange());
+        assertThat(updated.classCode()).isEqualTo(entity.classCode());
         assertThat(updated.channel()).isEqualTo(entity.channel());
-        assertThat(updated.symbol()).isEqualTo(entity.symbol());
+        assertThat(updated.ticker()).isEqualTo(entity.ticker());
+        assertThat(updated.instrumentUid()).isEqualTo(entity.instrumentUid());
         assertThat(updated.status()).isEqualTo(Status.CONNECTING);
         assertThat(updated.errorMessage()).isNull();
         assertThat(updated.refCount()).isEqualTo(1);
