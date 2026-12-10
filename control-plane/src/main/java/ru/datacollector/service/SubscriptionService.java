@@ -21,7 +21,6 @@ import ru.ttech.piapi.core.impl.marketdata.wrapper.OpenInterestWrapper;
 import ru.ttech.piapi.core.impl.marketdata.wrapper.TradeWrapper;
 
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,10 +41,6 @@ public class SubscriptionService {
     private final DataCollectorMarketDataStreamManager marketDataStreamManager;
     private final TinvestService tinvestService;
     private static final OnNextListener<OpenInterestWrapper> openInterestStubListener = _ -> {};
-    private static final Set<String> MOEX_CLASS_CODES = Set.of(
-            "SPBFUT", "SPBDMFUT", "CETS", "MTQR", "PSAU", "PSOB"
-    );
-
     private final OnNextListener<TradeWrapper> tradeListener = this::onTrade;
 
     private void onTrade(TradeWrapper tradeWrapper) {
@@ -58,15 +53,7 @@ public class SubscriptionService {
     }
 
     private String buildPartitionKey(String classCode, String ticker) {
-        return resolveExchange(classCode) + ":TRADE:" + ticker;
-    }
-
-    private static String resolveExchange(String classCode) {
-        if (classCode == null || classCode.isBlank()) return "UNKNOWN";
-        String normalized = classCode.trim().toUpperCase(Locale.ROOT);
-        if (MOEX_CLASS_CODES.contains(normalized) || normalized.startsWith("TQ")) return "MOEX";
-        if (normalized.startsWith("SPB") || normalized.startsWith("SPHK")) return "SPB";
-        return "UNKNOWN";
+        return classCode + ":TRADE:" + ticker;
     }
 
     public SubscriptionResponse subscribe(CreateSubscriptionRequest request) {
@@ -92,7 +79,9 @@ public class SubscriptionService {
     public void recover(List<SubscriptionEntity> entities) {
         Map<Instrument, SubscriptionEntity> targets = entities.stream()
                 .filter(e -> !marketDataStreamManager.isSubscribedTrades(new Instrument(e.instrumentUid())))
-                .collect(Collectors.toMap(e -> new Instrument(e.instrumentUid()), e -> e, (existing, _) -> existing));
+                .collect(Collectors.toMap(
+                        e -> new Instrument(e.instrumentUid()),
+                        e -> e, (existing, _) -> existing));
 
         if (targets.isEmpty()) return;
 

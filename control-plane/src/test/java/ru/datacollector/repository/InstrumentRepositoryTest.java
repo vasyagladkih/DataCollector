@@ -13,12 +13,16 @@ import ru.datacollector.repository.entity.InstrumentEntity;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -168,16 +172,17 @@ class InstrumentRepositoryTest {
 
     @Test
     @DisplayName("7. upsert_concurrency_noDeadlocks: параллельная вставка одной записи не вызывает deadlock")
-    void upsert_concurrency_noDeadlocks() throws InterruptedException {
+    void upsert_concurrency_noDeadlocks() throws InterruptedException, ExecutionException, TimeoutException {
         int threadsCount = 10;
         CountDownLatch startLatch = new CountDownLatch(1);
         CountDownLatch finishLatch = new CountDownLatch(threadsCount);
         String concurrentUid = "uid-concurrent-1";
 
+        List<Future<?>> futures = new ArrayList<>(threadsCount);
         try (ExecutorService executor = Executors.newFixedThreadPool(threadsCount)) {
             for (int i = 0; i < threadsCount; i++) {
                 final int index = i;
-                executor.submit(() -> {
+                futures.add(executor.submit(() -> {
                     try {
                         startLatch.await();
                         InstrumentEntity entity = new InstrumentEntity(
@@ -197,12 +202,13 @@ class InstrumentRepositoryTest {
                     } finally {
                         finishLatch.countDown();
                     }
-                });
+                }));
             }
 
             startLatch.countDown();
             boolean completed = finishLatch.await(10, TimeUnit.SECONDS);
             assertThat(completed).isTrue();
+            for (Future<?> future : futures) {future.get(2, TimeUnit.SECONDS);}
         }
 
         Optional<InstrumentEntity> found = repository.findById(concurrentUid);

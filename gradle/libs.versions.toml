@@ -9,6 +9,18 @@ testcontainers = "2.0.5"
 jspecify = "1.0.0"
 jakartaAnnotation = "3.0.0"
 sonarqube = "7.5.0.8588"
+errorpronePlugin = "5.2.0"
+errorproneCore = "2.53.0"
+nullaway = "0.14.4"
+spotbugsPlugin = "6.5.15"
+spotbugs = "4.10.5"
+checkstyle = "14.5.0"
+pmd = "7.30.0"
+archunit = "1.5.1"
+pitestPlugin = "1.19.0"
+pitestCore = "1.30.2"
+pitestJunit5 = "1.2.3"
+jacoco = "0.8.16"
 
 [libraries]
 spring-boot-dependencies = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "springBoot" }
@@ -22,8 +34,14 @@ lombok-mapstruct-binding = { module = "org.projectlombok:lombok-mapstruct-bindin
 jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
 jakarta-annotation-api = { module = "jakarta.annotation:jakarta.annotation-api", version.ref = "jakartaAnnotation" }
 testcontainers-bom = { module = "org.testcontainers:testcontainers-bom", version.ref = "testcontainers" }
+errorprone-core = { module = "com.google.errorprone:error_prone_core", version.ref = "errorproneCore" }
+nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
+archunit-junit5 = { module = "com.tngtech.archunit:archunit-junit5", version.ref = "archunit" }
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "springBoot" }
 spring-dependency-management = { id = "io.spring.dependency-management", version.ref = "springDependencyManagement" }
 sonarqube = { id = "org.sonarqube", version.ref = "sonarqube" }
+errorprone = { id = "net.ltgt.errorprone", version.ref = "errorpronePlugin" }
+spotbugs = { id = "com.github.spotbugs", version.ref = "spotbugsPlugin" }
+pitest = { id = "info.solidsoft.pitest", version.ref = "pitestPlugin" }

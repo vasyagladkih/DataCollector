@@ -18,7 +18,6 @@ import ru.ttech.piapi.core.connector.streaming.listeners.OnNextListener;
 import ru.ttech.piapi.core.impl.marketdata.MarketDataResponseType;
 import ru.ttech.piapi.core.impl.marketdata.subscription.Instrument;
 import ru.ttech.piapi.core.impl.marketdata.subscription.MarketDataSubscriptionResult;
-import ru.ttech.piapi.core.impl.marketdata.subscription.RequestAction;
 import ru.ttech.piapi.core.impl.marketdata.subscription.SubscriptionResultMapper;
 import ru.ttech.piapi.core.impl.marketdata.subscription.SubscriptionStatus;
 import ru.ttech.piapi.core.impl.marketdata.wrapper.OpenInterestWrapper;
@@ -43,6 +42,7 @@ import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -164,12 +164,16 @@ class DataCollectorMarketDataStreamManagerTest {
         var spyManager = spy(manager);
         doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT);
 
-        var mockResult = new MarketDataSubscriptionResult(
-                RequestAction.SUBSCRIBE,
-                MarketDataResponseType.TRADE,
-                Map.of(INSTRUMENT, SubscriptionStatus.OK)
-        );
-        doReturn(CompletableFuture.completedFuture(mockResult))
+        var realisticResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi(FIGI)
+                        .setInstrumentUid("uid-sber-real")
+                        .setTicker("SBER")
+                        .setClassCode("TQBR")
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .build());
+        doReturn(CompletableFuture.completedFuture(realisticResult))
                 .when(spyManager).subscribe(any(), any(), any());
 
         CompletableFuture<MarketDataSubscriptionResult> future = spyManager.subscribeTradesBatchAsync(
@@ -184,7 +188,8 @@ class DataCollectorMarketDataStreamManagerTest {
         MarketDataSubscriptionResult result = future.join();
         assertThat(result).isNotNull();
         assertThat(result.getResponseType()).isEqualTo(MarketDataResponseType.TRADE);
-        assertThat(result.getSubscriptionStatusMap()).containsExactlyEntriesOf(Map.of(INSTRUMENT, SubscriptionStatus.OK));
+        assertThat(result.getSubscriptionStatusMap().entrySet())
+                .anyMatch(e -> e.getKey().sharesIdWith(INSTRUMENT) && e.getValue() == SubscriptionStatus.OK);
         assertThat(spyManager.getTradeListeners()).hasSize(1);
         assertThat(spyManager.getOpenInterestListeners()).hasSize(1);
     }
@@ -272,9 +277,7 @@ class DataCollectorMarketDataStreamManagerTest {
         try (ExecutorService pool = Executors.newFixedThreadPool(threadCount + 1)) {
             Future<?> workerFuture = pool.submit(() -> {
                 try {
-                    if (!startLatch.await(5, TimeUnit.SECONDS)) {
-                        return;
-                    }
+                    if (!startLatch.await(5, TimeUnit.SECONDS)) return;
                     while (stopLatch.getCount() > 0) {
                         tradeListeners.forEach(l -> l.onNext(mockTrade));
                     }
@@ -290,7 +293,7 @@ class DataCollectorMarketDataStreamManagerTest {
             for (int i = 0; i < threadCount * 50; i++) {
                 pool.execute(() -> {
                     try {
-                        spyManager.subscribeTradesBatchAsync(
+                        var _ = spyManager.subscribeTradesBatchAsync(
                                 Set.of(INSTRUMENT),
                                 TradeSourceType.TRADE_SOURCE_ALL,
                                 false,
@@ -327,13 +330,9 @@ class DataCollectorMarketDataStreamManagerTest {
         CountDownLatch releaseIterationLatch = new CountDownLatch(1);
 
         tradeListeners.add(trade -> {
-            if (trade != null) {
-                insideIterationLatch.countDown();
-            }
+            if (trade != null) insideIterationLatch.countDown();
             try {
-                if (!releaseIterationLatch.await(2, TimeUnit.SECONDS)) {
-                    Thread.currentThread().interrupt();
-                }
+                if (!releaseIterationLatch.await(2, TimeUnit.SECONDS)) Thread.currentThread().interrupt();
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
             }
@@ -347,15 +346,21 @@ class DataCollectorMarketDataStreamManagerTest {
             boolean entered = insideIterationLatch.await(1, TimeUnit.SECONDS);
             assertThat(entered).isTrue();
 
-            Future<?> clientFuture = pool.submit(() -> spyManager.subscribeTradesBatchAsync(
-                    Set.of(INSTRUMENT),
-                    TradeSourceType.TRADE_SOURCE_ALL,
-                    false,
-                    NOOP_TRADE_LISTENER,
-                    NOOP_OI_LISTENER
-            ));
+            CountDownLatch clientStartedLatch = new CountDownLatch(1);
+            Future<?> clientFuture = pool.submit(() -> {
+                clientStartedLatch.countDown();
+                var _ = spyManager.subscribeTradesBatchAsync(
+                        Set.of(INSTRUMENT),
+                        TradeSourceType.TRADE_SOURCE_ALL,
+                        false,
+                        NOOP_TRADE_LISTENER,
+                        NOOP_OI_LISTENER
+                );
+            });
 
-            assertThat(clientFuture).isNotDone();
+            assertThat(clientStartedLatch.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> clientFuture.get(50, TimeUnit.MILLISECONDS))
+                    .isInstanceOf(TimeoutException.class);
 
             releaseIterationLatch.countDown();
 
@@ -429,12 +434,16 @@ class DataCollectorMarketDataStreamManagerTest {
         doReturn(true).when(spyManager).isSubscribedTrades(INSTRUMENT);
         doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT_2);
 
-        var mockNetworkResult = new MarketDataSubscriptionResult(
-                RequestAction.SUBSCRIBE,
-                MarketDataResponseType.TRADE,
-                Map.of(INSTRUMENT_2, SubscriptionStatus.OK)
-        );
-        doReturn(CompletableFuture.completedFuture(mockNetworkResult))
+        var realisticNetworkResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi("BBG004730N89")
+                        .setInstrumentUid("SBER")
+                        .setTicker("SBER")
+                        .setClassCode("TQBR")
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .build());
+        doReturn(CompletableFuture.completedFuture(realisticNetworkResult))
                 .when(spyManager).subscribe(any(), any(), any());
 
         CompletableFuture<MarketDataSubscriptionResult> future = spyManager.subscribeTradesBatchAsync(
@@ -448,10 +457,9 @@ class DataCollectorMarketDataStreamManagerTest {
         assertThat(future).isCompleted();
         MarketDataSubscriptionResult result = future.join();
         assertThat(result).isNotNull();
-        assertThat(result.getSubscriptionStatusMap()).containsExactlyInAnyOrderEntriesOf(Map.of(
-                INSTRUMENT, SubscriptionStatus.OK,
-                INSTRUMENT_2, SubscriptionStatus.OK
-        ));
+        assertThat(result.getSubscriptionStatusMap().entrySet())
+                .anyMatch(e -> e.getKey().sharesIdWith(INSTRUMENT) && e.getValue() == SubscriptionStatus.OK)
+                .anyMatch(e -> e.getKey().sharesIdWith(INSTRUMENT_2) && e.getValue() == SubscriptionStatus.OK);
         assertThat(spyManager.getTradeListeners()).hasSize(1);
         assertThat(spyManager.getOpenInterestListeners()).hasSize(1);
     }
@@ -520,6 +528,9 @@ class DataCollectorMarketDataStreamManagerTest {
         assertThat(spyManager.getTradeListeners())
                 .as("После unsubscribeTrades слушатели должны быть полностью удалены из context")
                 .hasSize(0);
+        assertThat(spyManager.getOpenInterestListeners())
+                .as("После unsubscribeTrades OI-слушатели должны быть полностью удалены из context")
+                .isEmpty();
 
         // Шаг 3: повторная подписка — ровно 1 слушатель (не 2!)
         CompletableFuture<SubscriptionStatus> secondFuture = spyManager.subscribeTradeAsync(
@@ -571,12 +582,23 @@ class DataCollectorMarketDataStreamManagerTest {
         doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT);
         doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT_2);
 
-        var mockResult = new MarketDataSubscriptionResult(
-                RequestAction.SUBSCRIBE,
-                MarketDataResponseType.TRADE,
-                Map.of(INSTRUMENT, SubscriptionStatus.OK, INSTRUMENT_2, SubscriptionStatus.OK)
-        );
-        doReturn(CompletableFuture.completedFuture(mockResult))
+        var realisticResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi(FIGI)
+                        .setInstrumentUid("uid-1-real")
+                        .setTicker("T1")
+                        .setClassCode("TQBR")
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi("BBG004730N89")
+                        .setInstrumentUid("SBER")
+                        .setTicker("SBER")
+                        .setClassCode("TQBR")
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .build());
+        doReturn(CompletableFuture.completedFuture(realisticResult))
                 .when(spyManager).subscribe(any(), any(), any());
 
         AtomicInteger deliveryCount1 = new AtomicInteger(0);
@@ -665,11 +687,22 @@ class DataCollectorMarketDataStreamManagerTest {
         doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT_2);
 
         // INSTRUMENT получает OK, INSTRUMENT_2 получает ERROR (INSTRUMENT_NOT_FOUND)
-        var partialResult = new MarketDataSubscriptionResult(
-                RequestAction.SUBSCRIBE,
-                MarketDataResponseType.TRADE,
-                Map.of(INSTRUMENT, SubscriptionStatus.OK, INSTRUMENT_2, SubscriptionStatus.ERROR)
-        );
+        var partialResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi(FIGI)
+                        .setInstrumentUid("uid-1-real")
+                        .setTicker("T1")
+                        .setClassCode("TQBR")
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi("BBG004730N89")
+                        .setInstrumentUid("SBER")
+                        .setTicker("SBER")
+                        .setClassCode("TQBR")
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_INSTRUMENT_NOT_FOUND)
+                        .build())
+                .build());
         doReturn(CompletableFuture.completedFuture(partialResult))
                 .when(spyManager).subscribe(any(), any(), any());
 
@@ -689,8 +722,9 @@ class DataCollectorMarketDataStreamManagerTest {
                 NOOP_OI_LISTENER
         ).join();
 
-        assertThat(result.getSubscriptionStatusMap()).containsEntry(INSTRUMENT, SubscriptionStatus.OK);
-        assertThat(result.getSubscriptionStatusMap()).containsEntry(INSTRUMENT_2, SubscriptionStatus.ERROR);
+        assertThat(result.getSubscriptionStatusMap().entrySet())
+                .anyMatch(e -> e.getKey().sharesIdWith(INSTRUMENT) && e.getValue() == SubscriptionStatus.OK)
+                .anyMatch(e -> e.getKey().sharesIdWith(INSTRUMENT_2) && e.getValue() == SubscriptionStatus.ERROR);
         // Слушатель должен быть зарегистрирован (есть хотя бы один OK инструмент)
         assertThat(spyManager.getTradeListeners()).hasSize(1);
 

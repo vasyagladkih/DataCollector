@@ -53,7 +53,6 @@ class TinvestServiceTest {
     private InstrumentRepository repository;
 
     @Spy
-    @SuppressWarnings("unused")
     private InstrumentEntityMapper instrumentEntityMapper = new InstrumentEntityMapper();
 
     @InjectMocks
@@ -154,6 +153,7 @@ class TinvestServiceTest {
         tinvestService.onStartup();
 
         verify(repository).count();
+        verify(instrumentEntityMapper).toEntity(any(Share.class), any());
         verify(instrumentsServiceBlockingStub).shares(any());
         verify(instrumentsServiceBlockingStub).bonds(any());
         verify(instrumentsServiceBlockingStub).futures(any());

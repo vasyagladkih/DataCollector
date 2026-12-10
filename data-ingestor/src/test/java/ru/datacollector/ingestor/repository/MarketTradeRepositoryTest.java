@@ -14,6 +14,7 @@ import ru.datacollector.ingestor.model.MarketTradeRecord;
 import java.math.BigDecimal;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collections;
@@ -96,5 +97,31 @@ class MarketTradeRepositoryTest {
         verify(ps).setBigDecimal(4, new BigDecimal("280.50"));
         verify(ps).setLong(5, 10L);
         verify(ps).setTimestamp(6, Timestamp.from(now));
+    }
+
+    @Test
+    @DisplayName("Игнорирует отрицательные коды JDBC batchUpdate при подсчете сохраненных записей")
+    @SuppressWarnings("unchecked")
+    void shouldIgnoreNegativeBatchUpdateCounts() {
+        MarketTradeRecord record = new MarketTradeRecord(
+                "MOEX",
+                "uid-123",
+                "SBER",
+                new BigDecimal("280.50"),
+                10L,
+                Instant.parse("2026-11-08T18:00:00Z")
+        );
+        List<MarketTradeRecord> trades = List.of(record);
+
+        when(jdbcTemplate.batchUpdate(
+                anyString(),
+                anyList(),
+                anyInt(),
+                any(ParameterizedPreparedStatementSetter.class)
+        )).thenReturn(new int[][]{{1, Statement.SUCCESS_NO_INFO, Statement.EXECUTE_FAILED, 0, 2}});
+
+        int saved = repository.saveAll(trades);
+
+        assertThat(saved).isEqualTo(3);
     }
 }

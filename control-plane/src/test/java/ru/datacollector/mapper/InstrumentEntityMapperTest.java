@@ -178,6 +178,8 @@ class InstrumentEntityMapperTest {
         assertThat(mapper.toEntity(shortOf("SPBKZ"), now).currency()).isEqualTo("kzt");
         // SPBFUT -> rub (рублевые фьючерсы)
         assertThat(mapper.toEntity(shortOf("SPBFUT"), now).currency()).isEqualTo("rub");
+        // пустой classCode -> rub
+        assertThat(mapper.toEntity(shortOf(""), now).currency()).isEqualTo("rub");
     }
 
     private InstrumentShort shortOf(String classCode) {

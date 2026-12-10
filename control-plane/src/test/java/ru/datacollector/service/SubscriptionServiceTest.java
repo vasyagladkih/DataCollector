@@ -8,6 +8,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 import ru.datacollector.dto.CreateSubscriptionRequest;
 import ru.datacollector.dto.ResolvedSubscriptionDto;
 import ru.datacollector.dto.SubscriptionResponse;
@@ -23,10 +24,7 @@ import ru.tinkoff.piapi.contract.v1.Trade;
 import ru.tinkoff.piapi.contract.v1.TradeSourceType;
 import ru.tinkoff.piapi.contract.v1.TradeSubscription;
 import ru.ttech.piapi.core.connector.streaming.listeners.OnNextListener;
-import ru.ttech.piapi.core.impl.marketdata.MarketDataResponseType;
 import ru.ttech.piapi.core.impl.marketdata.subscription.Instrument;
-import ru.ttech.piapi.core.impl.marketdata.subscription.MarketDataSubscriptionResult;
-import ru.ttech.piapi.core.impl.marketdata.subscription.RequestAction;
 import ru.ttech.piapi.core.impl.marketdata.subscription.SubscriptionResultMapper;
 import ru.ttech.piapi.core.impl.marketdata.subscription.SubscriptionStatus;
 import ru.ttech.piapi.core.impl.marketdata.wrapper.OpenInterestWrapper;
@@ -34,7 +32,7 @@ import ru.ttech.piapi.core.impl.marketdata.wrapper.TradeWrapper;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -68,6 +66,7 @@ class SubscriptionServiceTest {
     private static final Instant TEST_TIMESTAMP = Instant.parse("2026-01-01T10:00:00Z");
     private static final String ERROR_MESSAGE = "Network timeout";
     private static final String REJECTED_BY_EXCHANGE = "Subscription rejected by exchange";
+    private static final String RAW_TOPIC = "market.raw";
 
     @Mock
     private KafkaDataProducerService kafkaProducer;
@@ -89,14 +88,15 @@ class SubscriptionServiceTest {
 
     @BeforeEach
     void setUp() {
+        ReflectionTestUtils.setField(subscriptionService, "rawTopic", RAW_TOPIC);
         lenient().when(tinvestService.resolve(any(), any())).thenAnswer(invocation -> {
             String classCode = invocation.getArgument(0);
             String ticker = invocation.getArgument(1);
             String uid = TICKER_2.equalsIgnoreCase(ticker) ? INSTRUMENT_UID_2 : INSTRUMENT_UID;
             return new InstrumentEntity(
                     uid,
-                    ticker.toUpperCase(),
-                    classCode.toUpperCase(),
+                    ticker.toUpperCase(Locale.ROOT),
+                    classCode.toUpperCase(Locale.ROOT),
                     "share",
                     "Test",
                     1,
@@ -438,16 +438,24 @@ class SubscriptionServiceTest {
 
         when(marketDataStreamManager.isSubscribedTrades(any())).thenReturn(false);
 
-        var mockResult = new MarketDataSubscriptionResult(
-                RequestAction.SUBSCRIBE,
-                MarketDataResponseType.TRADE,
-                Map.of(
-                        INSTRUMENT, SubscriptionStatus.OK,
-                        INSTRUMENT_2, SubscriptionStatus.ERROR
-                )
-        );
+        var realisticResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi("BBG004730N88")
+                        .setInstrumentUid(INSTRUMENT_UID)
+                        .setTicker(TICKER)
+                        .setClassCode(CLASS_CODE)
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi("BBG004730RP0")
+                        .setInstrumentUid(INSTRUMENT_UID_2)
+                        .setTicker(TICKER_2)
+                        .setClassCode(CLASS_CODE)
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_INSTRUMENT_NOT_FOUND)
+                        .build())
+                .build());
         when(marketDataStreamManager.subscribeTradesBatchAsync(any(), any(), anyBoolean(), any(), any()))
-                .thenReturn(CompletableFuture.completedFuture(mockResult));
+                .thenReturn(CompletableFuture.completedFuture(realisticResult));
 
         subscriptionService.recover(List.of(entity1, entity2));
 
@@ -531,13 +539,17 @@ class SubscriptionServiceTest {
         );
 
         when(marketDataStreamManager.isSubscribedTrades(INSTRUMENT)).thenReturn(false);
-        var mockResult = new MarketDataSubscriptionResult(
-                RequestAction.SUBSCRIBE,
-                MarketDataResponseType.TRADE,
-                Map.of(INSTRUMENT, SubscriptionStatus.OK)
-        );
+        var realisticResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi("BBG004730N88")
+                        .setInstrumentUid(INSTRUMENT_UID)
+                        .setTicker(TICKER)
+                        .setClassCode(CLASS_CODE)
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .build());
         when(marketDataStreamManager.subscribeTradesBatchAsync(any(), any(), anyBoolean(), any(), any()))
-                .thenReturn(CompletableFuture.completedFuture(mockResult));
+                .thenReturn(CompletableFuture.completedFuture(realisticResult));
 
         subscriptionService.recover(List.of(entity1, entity1Dup));
 
@@ -564,13 +576,17 @@ class SubscriptionServiceTest {
         when(marketDataStreamManager.isSubscribedTrades(INSTRUMENT)).thenReturn(true);
         when(marketDataStreamManager.isSubscribedTrades(INSTRUMENT_2)).thenReturn(false);
 
-        var mockResult = new MarketDataSubscriptionResult(
-                RequestAction.SUBSCRIBE,
-                MarketDataResponseType.TRADE,
-                Map.of(INSTRUMENT_2, SubscriptionStatus.OK)
-        );
+        var realisticResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi("BBG004730RP0")
+                        .setInstrumentUid(INSTRUMENT_UID_2)
+                        .setTicker(TICKER_2)
+                        .setClassCode(CLASS_CODE)
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .build());
         when(marketDataStreamManager.subscribeTradesBatchAsync(any(), any(), anyBoolean(), any(), any()))
-                .thenReturn(CompletableFuture.completedFuture(mockResult));
+                .thenReturn(CompletableFuture.completedFuture(realisticResult));
 
         subscriptionService.recover(List.of(entity1, entity2));
 
@@ -633,14 +649,18 @@ class SubscriptionServiceTest {
                 oiCaptor.capture()
         );
 
-        Trade trade = Trade.newBuilder().setInstrumentUid(INSTRUMENT_UID).build();
+        Trade trade = Trade.newBuilder()
+                .setInstrumentUid(INSTRUMENT_UID)
+                .setClassCode(CLASS_CODE)
+                .setTicker(TICKER)
+                .build();
         TradeWrapper tradeWrapper = mock(TradeWrapper.class);
         when(tradeWrapper.getOriginal()).thenReturn(trade);
 
         tradeCaptor.getValue().onNext(tradeWrapper);
         oiCaptor.getValue().onNext(mock(OpenInterestWrapper.class));
 
-        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:SBER"), eq(trade.toByteArray()));
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("TQBR:TRADE:SBER"), eq(trade.toByteArray()));
     }
 
     @Test
@@ -809,7 +829,7 @@ class SubscriptionServiceTest {
     }
 
     @Test
-    @DisplayName("26. onTrade: корректно определяет биржу (MOEX/SPB/UNKNOWN) и отправляет сырой protobuf в Kafka")
+    @DisplayName("26. onTrade: формирует ключ партиционирования classCode:TRADE:ticker и отправляет сырой protobuf в Kafka")
     void onTrade_correctlyResolvesExchangeAndPublishesToKafka() {
         var tradeMoex = Trade.newBuilder().setInstrumentUid("uid-moex").setClassCode("TQBR").setTicker("SBER").build();
         var tradeSpb = Trade.newBuilder().setInstrumentUid("uid-spb").setClassCode("SPBXM").setTicker("DIOD").build();
@@ -836,15 +856,14 @@ class SubscriptionServiceTest {
         listener.onNext(wrapperSpb);
         listener.onNext(wrapperUnknown);
 
-        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:SBER"), eq(tradeMoex.toByteArray()));
-        verify(kafkaProducer).send(any(), eq("SPB:TRADE:DIOD"), eq(tradeSpb.toByteArray()));
-        verify(kafkaProducer).send(any(), eq("UNKNOWN:TRADE:TEST"), eq(tradeUnknown.toByteArray()));
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("TQBR:TRADE:SBER"), eq(tradeMoex.toByteArray()));
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("SPBXM:TRADE:DIOD"), eq(tradeSpb.toByteArray()));
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("XYZ:TRADE:TEST"), eq(tradeUnknown.toByteArray()));
     }
 
     @Test
-    @DisplayName("27. resolveExchange: SPBDMFUT, MTQR, TQOY определяются как MOEX; SPBXM, SPBHKEX — как SPB; XYZ — UNKNOWN")
+    @DisplayName("27. buildPartitionKey: сохраняет точный classCode и ticker в ключе партиционирования для любых режимов торгов")
     void resolveExchange_correctlyClassifiesNewClassCodes() {
-        // Настраиваем подписку для захвата слушателя
         when(storageService.getOrCreate(any())).thenReturn(createEntity(Status.ACTIVE, 1));
         when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(SubscriptionStatus.OK));
@@ -854,41 +873,41 @@ class SubscriptionServiceTest {
         verify(marketDataStreamManager).subscribeTradeAsync(any(), any(), anyBoolean(), captor.capture(), any());
         OnNextListener<TradeWrapper> listener = captor.getValue();
 
-        // SPBDMFUT -> MOEX
-        var wSpbdmfut = mock(TradeWrapper.class);
-        when(wSpbdmfut.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u1").setClassCode("SPBDMFUT").setTicker("T1").build());
-        listener.onNext(wSpbdmfut);
+        Trade t1 = Trade.newBuilder().setInstrumentUid("u1").setClassCode("SPBDMFUT").setTicker("T1").build();
+        var w1 = mock(TradeWrapper.class);
+        when(w1.getOriginal()).thenReturn(t1);
+        listener.onNext(w1);
 
-        // MTQR -> MOEX
-        var wMtqr = mock(TradeWrapper.class);
-        when(wMtqr.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u2").setClassCode("MTQR").setTicker("T2").build());
-        listener.onNext(wMtqr);
+        Trade t2 = Trade.newBuilder().setInstrumentUid("u2").setClassCode("MTQR").setTicker("T2").build();
+        var w2 = mock(TradeWrapper.class);
+        when(w2.getOriginal()).thenReturn(t2);
+        listener.onNext(w2);
 
-        // TQOY -> MOEX (startsWith TQ)
-        var wTqoy = mock(TradeWrapper.class);
-        when(wTqoy.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u3").setClassCode("TQOY").setTicker("T3").build());
-        listener.onNext(wTqoy);
+        Trade t3 = Trade.newBuilder().setInstrumentUid("u3").setClassCode("TQOY").setTicker("T3").build();
+        var w3 = mock(TradeWrapper.class);
+        when(w3.getOriginal()).thenReturn(t3);
+        listener.onNext(w3);
 
-        // SPBXM -> SPB
-        var wSpbxm = mock(TradeWrapper.class);
-        when(wSpbxm.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u4").setClassCode("SPBXM").setTicker("T4").build());
-        listener.onNext(wSpbxm);
+        Trade t4 = Trade.newBuilder().setInstrumentUid("u4").setClassCode("SPBXM").setTicker("T4").build();
+        var w4 = mock(TradeWrapper.class);
+        when(w4.getOriginal()).thenReturn(t4);
+        listener.onNext(w4);
 
-        // SPBHKEX -> SPB
-        var wSpbhkex = mock(TradeWrapper.class);
-        when(wSpbhkex.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u5").setClassCode("SPBHKEX").setTicker("T5").build());
-        listener.onNext(wSpbhkex);
+        Trade t5 = Trade.newBuilder().setInstrumentUid("u5").setClassCode("SPBHKEX").setTicker("T5").build();
+        var w5 = mock(TradeWrapper.class);
+        when(w5.getOriginal()).thenReturn(t5);
+        listener.onNext(w5);
 
-        // XYZ -> UNKNOWN
-        var wXyz = mock(TradeWrapper.class);
-        when(wXyz.getOriginal()).thenReturn(Trade.newBuilder().setInstrumentUid("u6").setClassCode("XYZ").setTicker("T6").build());
-        listener.onNext(wXyz);
+        Trade t6 = Trade.newBuilder().setInstrumentUid("u6").setClassCode("XYZ").setTicker("T6").build();
+        var w6 = mock(TradeWrapper.class);
+        when(w6.getOriginal()).thenReturn(t6);
+        listener.onNext(w6);
 
-        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:T1"), any());
-        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:T2"), any());
-        verify(kafkaProducer).send(any(), eq("MOEX:TRADE:T3"), any());
-        verify(kafkaProducer).send(any(), eq("SPB:TRADE:T4"), any());
-        verify(kafkaProducer).send(any(), eq("SPB:TRADE:T5"), any());
-        verify(kafkaProducer).send(any(), eq("UNKNOWN:TRADE:T6"), any());
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("SPBDMFUT:TRADE:T1"), eq(t1.toByteArray()));
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("MTQR:TRADE:T2"), eq(t2.toByteArray()));
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("TQOY:TRADE:T3"), eq(t3.toByteArray()));
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("SPBXM:TRADE:T4"), eq(t4.toByteArray()));
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("SPBHKEX:TRADE:T5"), eq(t5.toByteArray()));
+        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("XYZ:TRADE:T6"), eq(t6.toByteArray()));
     }
 }

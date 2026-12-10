@@ -1,6 +1,9 @@
 plugins {
     id 'java'
     alias(libs.plugins.sonarqube)
+    alias(libs.plugins.errorprone) apply false
+    alias(libs.plugins.spotbugs) apply false
+    alias(libs.plugins.pitest) apply false
 }
 
 group = 'ru'
@@ -20,4 +23,8 @@ dependencies {
 
 test {
     useJUnitPlatform()
+}
+
+subprojects {
+    apply from: "$rootDir/gradle/quality.gradle"
 }

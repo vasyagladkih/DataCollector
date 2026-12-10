@@ -10,6 +10,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import ru.datacollector.dto.CreateSubscriptionRequest;
 import ru.datacollector.dto.SubscriptionResponse;
+import ru.datacollector.exception.ExchangeUnavailableException;
 import ru.datacollector.exception.IllegalSubscriptionStateException;
 import ru.datacollector.exception.SubscriptionNotFoundException;
 import ru.datacollector.exception.SymbolNotFoundException;
@@ -61,9 +62,7 @@ class SubscriptionControllerTest {
 
     private String readJson(String path) {
         try (InputStream is = getClass().getResourceAsStream(path)) {
-            if (is == null) {
-                throw new IllegalArgumentException("Resource not found: " + path);
-            }
+            if (is == null) throw new IllegalArgumentException("Resource not found: " + path);
             return new String(is.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -419,5 +418,55 @@ class SubscriptionControllerTest {
                 .andExpect(jsonPath("$.message").value("Некорректное значение параметра 'id': abc"));
 
         verifyNoMoreInteractions(subscriptionService);
+    }
+
+    @Test
+    @DisplayName("18. POST /api/v1/subscriptions: при ExchangeUnavailableException возвращает 503 EXCHANGE_UNAVAILABLE")
+    void subscribe_whenExchangeUnavailable_returns503ServiceUnavailable() throws Exception {
+        String jsonContent = readJson(JSON_VALID_REQUEST);
+        var expectedRequest = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        when(subscriptionService.subscribe(expectedRequest))
+                .thenThrow(new ExchangeUnavailableException("Биржа недоступна"));
+
+        mockMvc.perform(post(BASE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonContent))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.status").value(503))
+                .andExpect(jsonPath("$.error").value("EXCHANGE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.message").value("Биржа недоступна"));
+
+        verify(subscriptionService).subscribe(expectedRequest);
+        verifyNoMoreInteractions(subscriptionService);
+    }
+
+    @Test
+    @DisplayName("19. POST /api/v1/subscriptions: при IllegalArgumentException возвращает 400 ILLEGAL_ARGUMENT")
+    void subscribe_whenIllegalArgument_returns400BadRequest() throws Exception {
+        String jsonContent = readJson(JSON_VALID_REQUEST);
+        var expectedRequest = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        when(subscriptionService.subscribe(expectedRequest))
+                .thenThrow(new IllegalArgumentException("Инструмент не торгуется"));
+
+        mockMvc.perform(post(BASE_URL)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(jsonContent))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("ILLEGAL_ARGUMENT"))
+                .andExpect(jsonPath("$.message").value("Инструмент не торгуется"));
+
+        verify(subscriptionService).subscribe(expectedRequest);
+        verifyNoMoreInteractions(subscriptionService);
+    }
+
+    @Test
+    @DisplayName("20. POST /api/v1/subscriptions/sync: запускает синхронизацию инструментов и возвращает 204 No Content")
+    void sync_returns204NoContentAndCallsTinvestService() throws Exception {
+        mockMvc.perform(post(BASE_URL + "/sync"))
+                .andExpect(status().isNoContent());
+
+        verify(tinvestService).syncAllInstruments();
+        verifyNoMoreInteractions(tinvestService);
     }
 }

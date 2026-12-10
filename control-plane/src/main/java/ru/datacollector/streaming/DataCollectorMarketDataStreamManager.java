@@ -218,7 +218,6 @@ public class DataCollectorMarketDataStreamManager
                             .filter(instr -> subscriptionResult.getSubscriptionStatusMap().entrySet().stream()
                                     .anyMatch(e -> e.getKey().sharesIdWith(instr) && e.getValue() == SubscriptionStatus.OK))
                             .collect(Collectors.toUnmodifiableSet());
-                    // Объединяем уже активные и новые OK инструменты в один набор для делегата
                     var okInstruments = new java.util.HashSet<>(alreadySubscribed);
                     okInstruments.addAll(okFromNetwork);
                     if (!okInstruments.isEmpty()) {

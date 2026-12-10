@@ -122,6 +122,7 @@ class TradeBatchConsumerTest {
         assertThat(item.exchange()).isEqualTo("SPB");
         assertThat(item.symbol()).isEqualTo("BBG000B9XRY4");
         assertThat(item.ticker()).isEqualTo("AAPL");
+        assertThat(item.tradeTime()).isEqualTo(Instant.ofEpochSecond(1700000100, 0));
     }
 
     @Test
@@ -137,20 +138,22 @@ class TradeBatchConsumerTest {
         ConsumerRecord<String, byte[]> rec3 = new ConsumerRecord<>("market.raw", 0, 3L, "UNKNOWN:TRADE:C", trade.toByteArray());
         ConsumerRecord<String, byte[]> rec4 = new ConsumerRecord<>("market.raw", 0, 4L, null, trade.toByteArray());
         ConsumerRecord<String, byte[]> rec5 = new ConsumerRecord<>("market.raw", 0, 5L, "JUSTKEY", trade.toByteArray());
+        ConsumerRecord<String, byte[]> rec6 = new ConsumerRecord<>("market.raw", 0, 6L, ":TRADE:A", trade.toByteArray());
 
-        consumer.consumeBatch(List.of(rec1, rec2, rec3, rec4, rec5));
+        consumer.consumeBatch(List.of(rec1, rec2, rec3, rec4, rec5, rec6));
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<MarketTradeRecord>> captor = ArgumentCaptor.forClass(List.class);
         verify(tradeRepository).saveAll(captor.capture());
 
         List<MarketTradeRecord> saved = captor.getValue();
-        assertThat(saved).hasSize(5);
+        assertThat(saved).hasSize(6);
         assertThat(saved.get(0).exchange()).isEqualTo("MOEX");
         assertThat(saved.get(1).exchange()).isEqualTo("SPB");
         assertThat(saved.get(2).exchange()).isEqualTo("UNKNOWN");
         assertThat(saved.get(3).exchange()).isEqualTo("UNKNOWN");
         assertThat(saved.get(4).exchange()).isEqualTo("JUSTKEY");
+        assertThat(saved.get(5).exchange()).isEqualTo(":TRADE:A");
     }
 
     @Test
@@ -172,7 +175,45 @@ class TradeBatchConsumerTest {
         verify(tradeRepository).saveAll(captor.capture());
 
         MarketTradeRecord item = captor.getValue().getFirst();
+        assertThat(item.symbol()).isEqualTo("GAZP");
+        assertThat(item.ticker()).isEqualTo("GAZP");
         assertThat(item.price()).isEqualByComparingTo(BigDecimal.ZERO);
-        assertThat(item.tradeTime()).isNotNull();
+        assertThat(item.tradeTime()).isAfter(Instant.parse("2020-01-01T00:00:00Z"));
+    }
+
+    @Test
+    @DisplayName("Корректно обрабатывает пустые идентификаторы и граничные форматы ключей Kafka")
+    void shouldHandleEmptyIdentifiersAndKeyBoundaries() {
+        Trade emptyTrade = Trade.newBuilder()
+                .setPrice(Quotation.newBuilder().setUnits(10).build())
+                .setTime(Timestamp.newBuilder().setSeconds(0).setNanos(500_000_000).build())
+                .build();
+
+        ConsumerRecord<String, byte[]> recNullKey = new ConsumerRecord<>("market.raw", 0, 1L, null, emptyTrade.toByteArray());
+        ConsumerRecord<String, byte[]> recNoColon = new ConsumerRecord<>("market.raw", 0, 2L, "JUSTKEY", emptyTrade.toByteArray());
+        ConsumerRecord<String, byte[]> recTrailingColon = new ConsumerRecord<>("market.raw", 0, 3L, "MOEX:TRADE:", emptyTrade.toByteArray());
+        ConsumerRecord<String, byte[]> recLeadingColon = new ConsumerRecord<>("market.raw", 0, 4L, ":X", emptyTrade.toByteArray());
+
+        consumer.consumeBatch(List.of(recNullKey, recNoColon, recTrailingColon, recLeadingColon));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<MarketTradeRecord>> captor = ArgumentCaptor.forClass(List.class);
+        verify(tradeRepository).saveAll(captor.capture());
+
+        List<MarketTradeRecord> saved = captor.getValue();
+        assertThat(saved).hasSize(4);
+
+        assertThat(saved.get(0).symbol()).isEqualTo("UNKNOWN");
+        assertThat(saved.get(0).ticker()).isEqualTo("UNKNOWN");
+        assertThat(saved.get(0).tradeTime()).isEqualTo(Instant.ofEpochSecond(0, 500_000_000));
+
+        assertThat(saved.get(1).symbol()).isEqualTo("UNKNOWN");
+        assertThat(saved.get(1).ticker()).isEqualTo("UNKNOWN");
+
+        assertThat(saved.get(2).symbol()).isEqualTo("UNKNOWN");
+        assertThat(saved.get(2).ticker()).isEqualTo("UNKNOWN");
+
+        assertThat(saved.get(3).symbol()).isEqualTo("UNKNOWN");
+        assertThat(saved.get(3).ticker()).isEqualTo("X");
     }
 }

@@ -1,0 +1,95 @@
+def catalog = rootProject.libs
+
+pluginManager.withPlugin('java') {
+    apply plugin: 'net.ltgt.errorprone'
+    apply plugin: 'checkstyle'
+    apply plugin: 'pmd'
+    apply plugin: 'com.github.spotbugs'
+    apply plugin: 'jacoco'
+    apply plugin: 'info.solidsoft.pitest'
+
+    dependencies {
+        errorprone catalog.errorprone.core
+        errorprone catalog.nullaway
+        testImplementation(catalog.archunit.junit5) {
+            exclude group: 'org.junit.platform'
+            exclude group: 'org.junit.jupiter'
+        }
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        if (!options.compilerArgs.contains('-Xlint:all')) {
+            options.compilerArgs << '-Xlint:all'
+        }
+        if (!options.compilerArgs.contains('-Xlint:-processing')) {
+            options.compilerArgs << '-Xlint:-processing'
+        }
+        options.errorprone {
+            disableWarningsInGeneratedCode = true
+            excludedPaths = '.*/build/generated/.*'
+            option('NullAway:OnlyNullMarked', 'true')
+            option('NullAway:JSpecifyMode', 'true')
+            warn('NullAway')
+        }
+    }
+
+    checkstyle {
+        toolVersion = catalog.versions.checkstyle.get()
+        configFile = file("$rootDir/config/checkstyle/checkstyle.xml")
+        maxWarnings = 0
+    }
+
+    tasks.withType(Checkstyle).configureEach {
+        reports {
+            xml.required = true
+            html.required = true
+        }
+    }
+
+    pmd {
+        toolVersion = catalog.versions.pmd.get()
+        ruleSetFiles = files("$rootDir/config/pmd/ruleset.xml")
+        ruleSets = []
+        consoleOutput = false
+    }
+
+    tasks.withType(Pmd).configureEach {
+        reports {
+            xml.required = true
+            html.required = true
+        }
+    }
+
+    spotbugs {
+        toolVersion = catalog.versions.spotbugs.get()
+        excludeFilter = file("$rootDir/config/spotbugs/exclude.xml")
+    }
+
+    tasks.matching { it.class.name.contains('SpotBugsTask') }.configureEach {
+        reports {
+            xml.required = true
+            html.required = true
+        }
+    }
+
+    jacoco {
+        toolVersion = catalog.versions.jacoco.get()
+    }
+
+    tasks.named('jacocoTestReport').configure {
+        reports {
+            xml.required = true
+            html.required = true
+        }
+    }
+
+    pitest {
+        pitestVersion = catalog.versions.pitestCore.get()
+        junit5PluginVersion = catalog.versions.pitestJunit5.get()
+        targetClasses = ['ru.datacollector.*']
+        targetTests = ['ru.datacollector.*']
+        outputFormats = ['XML', 'HTML']
+        timestampedReports = false
+        failWhenNoMutations = false
+    }
+}

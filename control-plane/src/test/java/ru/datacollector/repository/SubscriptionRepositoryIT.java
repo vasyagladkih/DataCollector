@@ -14,12 +14,16 @@ import ru.datacollector.repository.entity.SubscriptionEntity;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -144,13 +148,15 @@ class SubscriptionRepositoryIT {
 
     @Test
     @DisplayName("4. upsertAndIncrement: при 10 конкурентных запросах атомарно обновляет ref_count до 10 без дубликатов")
-    void upsertAndIncrement_concurrentAccess_preventsRaceConditionAndMaintainsExactCount() throws InterruptedException {
+    void upsertAndIncrement_concurrentAccess_preventsRaceConditionAndMaintainsExactCount()
+            throws InterruptedException, ExecutionException, TimeoutException {
         int threadsCount = 10;
         CountDownLatch startLatch = new CountDownLatch(1);
         CountDownLatch finishLatch = new CountDownLatch(threadsCount);
+        List<Future<?>> futures = new ArrayList<>(threadsCount);
         try (ExecutorService executor = Executors.newFixedThreadPool(threadsCount)) {
             for (int i = 0; i < threadsCount; i++) {
-                executor.submit(() -> {
+                futures.add(executor.submit(() -> {
                     try {
                         startLatch.await();
                         repository.upsertAndIncrement(CLASS_CODE, CHANNEL, CONCURRENT_TICKER, CONCURRENT_UID);
@@ -159,12 +165,15 @@ class SubscriptionRepositoryIT {
                     } finally {
                         finishLatch.countDown();
                     }
-                });
+                }));
             }
 
             startLatch.countDown();
             boolean completed = finishLatch.await(10, TimeUnit.SECONDS);
             assertThat(completed).isTrue();
+            for (Future<?> future : futures) {
+                future.get(2, TimeUnit.SECONDS);
+            }
         }
 
         List<SubscriptionEntity> results = repository.findAll(CLASS_CODE, CHANNEL, null);
