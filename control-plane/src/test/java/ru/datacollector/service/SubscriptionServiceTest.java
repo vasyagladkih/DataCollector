@@ -168,6 +168,80 @@ class SubscriptionServiceTest {
     }
 
     @Test
+    @DisplayName("1b. subscribe: предзаполняет partitionKeyCache при непустом тикере")
+    @SuppressWarnings("unchecked")
+    void subscribe_prepopulatesPartitionKeyCacheOnlyWhenTickerIsNotBlank() {
+        var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
+        var resolvedDto = new ResolvedSubscriptionDto(CLASS_CODE, TICKER, INSTRUMENT_UID, CHANNEL);
+        SubscriptionEntity entity = createEntity(Status.CONNECTING, 1);
+
+        when(storageService.getOrCreate(resolvedDto)).thenReturn(entity);
+        when(mapper.toDto(entity)).thenReturn(createResponse(Status.CONNECTING));
+        when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(new CompletableFuture<>());
+
+        subscriptionService.subscribe(request);
+
+        ArgumentCaptor<ru.ttech.piapi.core.connector.streaming.listeners.OnNextListener<ru.ttech.piapi.core.impl.marketdata.wrapper.TradeWrapper>> listenerCaptor =
+                ArgumentCaptor.forClass(ru.ttech.piapi.core.connector.streaming.listeners.OnNextListener.class);
+        verify(marketDataStreamManager).subscribeTradeAsync(any(), any(), anyBoolean(), listenerCaptor.capture(), any());
+
+        var tradeWithoutTicker = ru.tinkoff.piapi.contract.v1.Trade.newBuilder().setInstrumentUid(INSTRUMENT_UID).build();
+        var wrapper = mock(ru.ttech.piapi.core.impl.marketdata.wrapper.TradeWrapper.class);
+        when(wrapper.getOriginal()).thenReturn(tradeWithoutTicker);
+        listenerCaptor.getValue().onNext(wrapper);
+
+        verify(kafkaProducer).send("market.raw", "TQBR:TRADE:SBER", tradeWithoutTicker.toByteArray());
+    }
+
+    @Test
+    @DisplayName("1c. recover: предзаполняет partitionKeyCache при непустом тикере")
+    @SuppressWarnings("unchecked")
+    void recover_prepopulatesPartitionKeyCache() {
+        SubscriptionEntity entity = createEntity(Status.ACTIVE, 1);
+        when(marketDataStreamManager.isSubscribedTrades(INSTRUMENT)).thenReturn(false);
+        when(marketDataStreamManager.subscribeTradesBatchAsync(any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(new CompletableFuture<>());
+
+        subscriptionService.recover(List.of(entity));
+
+        ArgumentCaptor<ru.ttech.piapi.core.connector.streaming.listeners.OnNextListener<ru.ttech.piapi.core.impl.marketdata.wrapper.TradeWrapper>> listenerCaptor =
+                ArgumentCaptor.forClass(ru.ttech.piapi.core.connector.streaming.listeners.OnNextListener.class);
+        verify(marketDataStreamManager).subscribeTradesBatchAsync(any(), any(), anyBoolean(), listenerCaptor.capture(), any());
+
+        var tradeWithoutTicker = ru.tinkoff.piapi.contract.v1.Trade.newBuilder().setInstrumentUid(INSTRUMENT_UID).build();
+        var wrapper = mock(ru.ttech.piapi.core.impl.marketdata.wrapper.TradeWrapper.class);
+        when(wrapper.getOriginal()).thenReturn(tradeWithoutTicker);
+        listenerCaptor.getValue().onNext(wrapper);
+
+        verify(kafkaProducer).send(RAW_TOPIC, "TQBR:TRADE:SBER", tradeWithoutTicker.toByteArray());
+    }
+
+    @Test
+    @DisplayName("1d. restart: предзаполняет partitionKeyCache при непустом тикере")
+    @SuppressWarnings("unchecked")
+    void restart_prepopulatesPartitionKeyCache() {
+        SubscriptionEntity entity = createEntity(Status.CONNECTING, 1);
+        when(storageService.markRestarting(1L)).thenReturn(entity);
+        when(mapper.toDto(entity)).thenReturn(createResponse(Status.CONNECTING));
+        when(marketDataStreamManager.subscribeTradeAsync(any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(new CompletableFuture<>());
+
+        subscriptionService.restart(1L);
+
+        ArgumentCaptor<ru.ttech.piapi.core.connector.streaming.listeners.OnNextListener<ru.ttech.piapi.core.impl.marketdata.wrapper.TradeWrapper>> listenerCaptor =
+                ArgumentCaptor.forClass(ru.ttech.piapi.core.connector.streaming.listeners.OnNextListener.class);
+        verify(marketDataStreamManager).subscribeTradeAsync(any(), any(), anyBoolean(), listenerCaptor.capture(), any());
+
+        var tradeWithoutTicker = ru.tinkoff.piapi.contract.v1.Trade.newBuilder().setInstrumentUid(INSTRUMENT_UID).build();
+        var wrapper = mock(ru.ttech.piapi.core.impl.marketdata.wrapper.TradeWrapper.class);
+        when(wrapper.getOriginal()).thenReturn(tradeWithoutTicker);
+        listenerCaptor.getValue().onNext(wrapper);
+
+        verify(kafkaProducer).send(RAW_TOPIC, "TQBR:TRADE:SBER", tradeWithoutTicker.toByteArray());
+    }
+
+    @Test
     @DisplayName("2. subscribe: для повторного клиента (refCount > 1) не запускает стрим повторно")
     void subscribe_whenSubsequentClient_doesNotStartStreamSubscription() {
         var request = new CreateSubscriptionRequest(CLASS_CODE, TICKER, CHANNEL);
@@ -660,7 +734,7 @@ class SubscriptionServiceTest {
         tradeCaptor.getValue().onNext(tradeWrapper);
         oiCaptor.getValue().onNext(mock(OpenInterestWrapper.class));
 
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("TQBR:TRADE:SBER"), eq(trade.toByteArray()));
+        verify(kafkaProducer).send(RAW_TOPIC, "TQBR:TRADE:SBER", trade.toByteArray());
     }
 
     @Test
@@ -856,9 +930,9 @@ class SubscriptionServiceTest {
         listener.onNext(wrapperSpb);
         listener.onNext(wrapperUnknown);
 
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("TQBR:TRADE:SBER"), eq(tradeMoex.toByteArray()));
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("SPBXM:TRADE:DIOD"), eq(tradeSpb.toByteArray()));
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("XYZ:TRADE:TEST"), eq(tradeUnknown.toByteArray()));
+        verify(kafkaProducer).send(RAW_TOPIC, "TQBR:TRADE:SBER", tradeMoex.toByteArray());
+        verify(kafkaProducer).send(RAW_TOPIC, "SPBXM:TRADE:DIOD", tradeSpb.toByteArray());
+        verify(kafkaProducer).send(RAW_TOPIC, "XYZ:TRADE:TEST", tradeUnknown.toByteArray());
     }
 
     @Test
@@ -903,11 +977,11 @@ class SubscriptionServiceTest {
         when(w6.getOriginal()).thenReturn(t6);
         listener.onNext(w6);
 
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("SPBDMFUT:TRADE:T1"), eq(t1.toByteArray()));
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("MTQR:TRADE:T2"), eq(t2.toByteArray()));
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("TQOY:TRADE:T3"), eq(t3.toByteArray()));
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("SPBXM:TRADE:T4"), eq(t4.toByteArray()));
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("SPBHKEX:TRADE:T5"), eq(t5.toByteArray()));
-        verify(kafkaProducer).send(eq(RAW_TOPIC), eq("XYZ:TRADE:T6"), eq(t6.toByteArray()));
+        verify(kafkaProducer).send(RAW_TOPIC, "SPBDMFUT:TRADE:T1", t1.toByteArray());
+        verify(kafkaProducer).send(RAW_TOPIC, "MTQR:TRADE:T2", t2.toByteArray());
+        verify(kafkaProducer).send(RAW_TOPIC, "TQOY:TRADE:T3", t3.toByteArray());
+        verify(kafkaProducer).send(RAW_TOPIC, "SPBXM:TRADE:T4", t4.toByteArray());
+        verify(kafkaProducer).send(RAW_TOPIC, "SPBHKEX:TRADE:T5", t5.toByteArray());
+        verify(kafkaProducer).send(RAW_TOPIC, "XYZ:TRADE:T6", t6.toByteArray());
     }
 }

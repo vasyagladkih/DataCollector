@@ -174,6 +174,27 @@ class TinvestServiceTest {
     }
 
     @Test
+    @DisplayName("1b. syncAllInstruments: пропускает элементы, которые маппятся в null или пустой instrumentUid")
+    void syncAllInstruments_skipsNullOrBlankUidEntities() {
+        Share validShare = createShare();
+        Share invalidShare = Share.newBuilder().setUid("").setTicker("BAD").setClassCode("TQBR").build();
+        when(instrumentsServiceBlockingStub.shares(any())).thenReturn(
+                SharesResponse.newBuilder().addInstruments(validShare).addInstruments(invalidShare).build()
+        );
+        when(instrumentsServiceBlockingStub.bonds(any())).thenReturn(BondsResponse.getDefaultInstance());
+        when(instrumentsServiceBlockingStub.futures(any())).thenReturn(FuturesResponse.getDefaultInstance());
+        when(instrumentsServiceBlockingStub.currencies(any())).thenReturn(CurrenciesResponse.getDefaultInstance());
+        when(instrumentsServiceBlockingStub.etfs(any())).thenReturn(EtfsResponse.getDefaultInstance());
+
+        tinvestService.syncAllInstruments();
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<InstrumentEntity>> captor = ArgumentCaptor.forClass(List.class);
+        verify(repository).upsertAll(captor.capture());
+        assertThat(captor.getValue()).extracting(InstrumentEntity::instrumentUid).containsExactly("uid-share-1");
+    }
+
+    @Test
     @DisplayName("2. onStartup: если база уже заполнена, пропускает синхронизацию инструментов")
     void onStartup_whenDatabaseNotEmpty_skipsSync() {
         when(repository.count()).thenReturn(100L);

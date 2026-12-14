@@ -94,15 +94,45 @@ class DataCollectorMarketDataStreamManagerTest {
     // =========================================================================
 
     @Test
-    @DisplayName("1. start() переводит статус в running, а stop() останавливает менеджер")
+    @DisplayName("1. start() переводит статус в running, а stop() останавливает менеджер и очищает делегаты")
     void startAndStop_shouldManageRunningState() {
         assertThat(manager.isRunning()).isFalse();
-
-        manager.start();
-        assertThat(manager.isRunning()).isTrue();
-
         manager.stop();
         assertThat(manager.isRunning()).isFalse();
+
+        var spyManager = spy(manager);
+        doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT);
+        var okResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi(FIGI)
+                        .setInstrumentUid(FIGI)
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .build());
+        doReturn(CompletableFuture.completedFuture(okResult)).when(spyManager).subscribe(any(), any(), any());
+
+        spyManager.start();
+        assertThat(spyManager.isRunning()).isTrue();
+
+        spyManager.subscribeTradeAsync(INSTRUMENT, TradeSourceType.TRADE_SOURCE_ALL, false, NOOP_TRADE_LISTENER, NOOP_OI_LISTENER).join();
+        assertThat(spyManager.getTradeListeners()).hasSize(1);
+        assertThat(spyManager.getOpenInterestListeners()).hasSize(1);
+        OnNextListener<TradeWrapper> oldTradeDelegate = spyManager.getTradeListeners().getFirst();
+        OnNextListener<OpenInterestWrapper> oldOiDelegate = spyManager.getOpenInterestListeners().getFirst();
+        var streamWrapper = mock(ru.ttech.piapi.core.impl.marketdata.MarketDataStreamWrapper.class);
+        spyManager.addStreamWrapper(streamWrapper);
+
+        spyManager.stop();
+        verify(streamWrapper).disconnect();
+        assertThat(spyManager.isRunning()).isFalse();
+        assertThat(spyManager.getTradeListeners()).isEmpty();
+        assertThat(spyManager.getOpenInterestListeners()).isEmpty();
+
+        spyManager.subscribeTradeAsync(INSTRUMENT, TradeSourceType.TRADE_SOURCE_ALL, false, NOOP_TRADE_LISTENER, NOOP_OI_LISTENER).join();
+        assertThat(spyManager.getTradeListeners()).hasSize(1);
+        assertThat(spyManager.getOpenInterestListeners()).hasSize(1);
+        assertThat(spyManager.getTradeListeners().getFirst()).isNotSameAs(oldTradeDelegate);
+        assertThat(spyManager.getOpenInterestListeners().getFirst()).isNotSameAs(oldOiDelegate);
     }
 
     @Test
@@ -110,6 +140,7 @@ class DataCollectorMarketDataStreamManagerTest {
     void start_shouldBeIdempotent() {
         manager.start();
         assertThat(manager.isRunning()).isTrue();
+        verify(executorService, times(6)).submit(any(Runnable.class));
 
         manager.start();
 
@@ -508,9 +539,8 @@ class DataCollectorMarketDataStreamManagerTest {
         doReturn(CompletableFuture.completedFuture(realisticResult))
                 .when(spyManager).subscribe(any(), any(), any());
 
-        // Шаг 1: первичная подписка
         AtomicInteger deliveryCount = new AtomicInteger(0);
-        OnNextListener<TradeWrapper> countingListener = trade -> deliveryCount.incrementAndGet();
+        OnNextListener<TradeWrapper> countingListener = _ -> deliveryCount.incrementAndGet();
 
         CompletableFuture<SubscriptionStatus> firstFuture = spyManager.subscribeTradeAsync(
                 INSTRUMENT,
@@ -522,17 +552,25 @@ class DataCollectorMarketDataStreamManagerTest {
         assertThat(firstFuture).isCompleted();
         assertThat(firstFuture.join()).isEqualTo(SubscriptionStatus.OK);
         assertThat(spyManager.getTradeListeners()).hasSize(1);
+        assertThat(spyManager.getOpenInterestListeners()).hasSize(1);
+        OnNextListener<TradeWrapper> oldTradeDelegate = spyManager.getTradeListeners().getFirst();
+        OnNextListener<OpenInterestWrapper> oldOiDelegate = spyManager.getOpenInterestListeners().getFirst();
 
         // Шаг 2: отписка — слушатели должны быть удалены из context
         spyManager.unsubscribeTrades(Set.of(INSTRUMENT), false, TradeSourceType.TRADE_SOURCE_ALL);
+        verify(spyManager).unsubscribe(
+                org.mockito.ArgumentMatchers.eq(MarketDataResponseType.TRADE),
+                org.mockito.ArgumentMatchers.eq(Set.of(INSTRUMENT)),
+                any()
+        );
         assertThat(spyManager.getTradeListeners())
                 .as("После unsubscribeTrades слушатели должны быть полностью удалены из context")
-                .hasSize(0);
+                .isEmpty();
         assertThat(spyManager.getOpenInterestListeners())
                 .as("После unsubscribeTrades OI-слушатели должны быть полностью удалены из context")
                 .isEmpty();
 
-        // Шаг 3: повторная подписка — ровно 1 слушатель (не 2!)
+        // Шаг 3: повторная подписка — ровно 1 новый слушатель (не старый и не 2!)
         CompletableFuture<SubscriptionStatus> secondFuture = spyManager.subscribeTradeAsync(
                 INSTRUMENT,
                 TradeSourceType.TRADE_SOURCE_ALL,
@@ -545,6 +583,8 @@ class DataCollectorMarketDataStreamManagerTest {
         assertThat(spyManager.getTradeListeners())
                 .as("После повторной подписки в context должен быть ровно 1 делегат (не 2!)")
                 .hasSize(1);
+        assertThat(spyManager.getTradeListeners().getFirst()).isNotSameAs(oldTradeDelegate);
+        assertThat(spyManager.getOpenInterestListeners().getFirst()).isNotSameAs(oldOiDelegate);
 
         // Шаг 4: входящая сделка доставляется ровно 1 раз (нет дублирования)
         Trade realTrade = Trade.newBuilder()
@@ -603,10 +643,17 @@ class DataCollectorMarketDataStreamManagerTest {
 
         AtomicInteger deliveryCount1 = new AtomicInteger(0);
         AtomicInteger deliveryCount2 = new AtomicInteger(0);
+        AtomicInteger oiDeliveryCount1 = new AtomicInteger(0);
+        AtomicInteger oiDeliveryCount2 = new AtomicInteger(0);
         OnNextListener<TradeWrapper> countingListener = trade -> {
             String uid = trade.getOriginal().getInstrumentUid();
             if (FIGI.equals(uid)) deliveryCount1.incrementAndGet();
             if ("SBER".equals(uid)) deliveryCount2.incrementAndGet();
+        };
+        OnNextListener<OpenInterestWrapper> countingOiListener = oi -> {
+            String uid = oi.getOriginal().getInstrumentUid();
+            if (FIGI.equals(uid)) oiDeliveryCount1.incrementAndGet();
+            if ("SBER".equals(uid)) oiDeliveryCount2.incrementAndGet();
         };
 
         spyManager.subscribeTradesBatchAsync(
@@ -614,9 +661,10 @@ class DataCollectorMarketDataStreamManagerTest {
                 TradeSourceType.TRADE_SOURCE_ALL,
                 false,
                 countingListener,
-                NOOP_OI_LISTENER
+                countingOiListener
         ).join();
         assertThat(spyManager.getTradeListeners()).hasSize(1);
+        assertThat(spyManager.getOpenInterestListeners()).hasSize(1);
 
         // Отписываем только первый инструмент
         spyManager.unsubscribeTrades(Set.of(INSTRUMENT), false, TradeSourceType.TRADE_SOURCE_ALL);
@@ -624,6 +672,7 @@ class DataCollectorMarketDataStreamManagerTest {
         assertThat(spyManager.getTradeListeners())
                 .as("Делегат должен оставаться пока есть хотя бы один активный инструмент")
                 .hasSize(1);
+        assertThat(spyManager.getOpenInterestListeners()).hasSize(1);
 
         // Доставка: сделка по отписанному инструменту
         Trade trade1 = Trade.newBuilder().setFigi(FIGI).setInstrumentUid(FIGI).build();
@@ -638,12 +687,25 @@ class DataCollectorMarketDataStreamManagerTest {
         spyManager.getTradeListeners().forEach(l -> l.onNext(mockTrade1));
         spyManager.getTradeListeners().forEach(l -> l.onNext(mockTrade2));
 
+        var oi1 = ru.tinkoff.piapi.contract.v1.OpenInterest.newBuilder().setInstrumentUid(FIGI).build();
+        OpenInterestWrapper mockOi1 = mock(OpenInterestWrapper.class);
+        doReturn(oi1).when(mockOi1).getOriginal();
+
+        var oi2 = ru.tinkoff.piapi.contract.v1.OpenInterest.newBuilder().setInstrumentUid("SBER").build();
+        OpenInterestWrapper mockOi2 = mock(OpenInterestWrapper.class);
+        doReturn(oi2).when(mockOi2).getOriginal();
+
+        spyManager.getOpenInterestListeners().forEach(l -> l.onNext(mockOi1));
+        spyManager.getOpenInterestListeners().forEach(l -> l.onNext(mockOi2));
+
         assertThat(deliveryCount1.get())
                 .as("Сделка по отписанному инструменту не должна доставляться")
-                .isEqualTo(0);
+                .isZero();
         assertThat(deliveryCount2.get())
                 .as("Сделка по оставшемуся инструменту должна доставляться ровно 1 раз")
                 .isEqualTo(1);
+        assertThat(oiDeliveryCount1.get()).isZero();
+        assertThat(oiDeliveryCount2.get()).isEqualTo(1);
     }
 
     @Test
@@ -735,7 +797,7 @@ class DataCollectorMarketDataStreamManagerTest {
         spyManager.getTradeListeners().forEach(l -> l.onNext(mockTrade2));
         assertThat(deliveryCount2.get())
                 .as("Сделка по отклоненному инструменту (ERROR) не должна доставляться")
-                .isEqualTo(0);
+                .isZero();
 
         // Доставляем сделку по принятому инструменту — должна доставляться 1 раз
         Trade trade1 = Trade.newBuilder().setFigi(FIGI).setInstrumentUid(FIGI).build();
@@ -745,6 +807,33 @@ class DataCollectorMarketDataStreamManagerTest {
         assertThat(deliveryCount1.get())
                 .as("Сделка по принятому инструменту (OK) должна доставляться ровно 1 раз")
                 .isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("19. subscribeTradeAsync: при null результате или несовпадающем инструменте возвращает ERROR")
+    void subscribeTradeAsync_whenNullOrMismatchedInstrument_shouldReturnError() {
+        var spyManager = spy(manager);
+        doReturn(false).when(spyManager).isSubscribedTrades(INSTRUMENT);
+        doReturn(CompletableFuture.completedFuture(null)).when(spyManager).subscribe(any(), any(), any());
+
+        SubscriptionStatus nullStatus = spyManager.subscribeTradeAsync(
+                INSTRUMENT, TradeSourceType.TRADE_SOURCE_ALL, false, NOOP_TRADE_LISTENER, NOOP_OI_LISTENER
+        ).join();
+        assertThat(nullStatus).isEqualTo(SubscriptionStatus.ERROR);
+
+        var otherResult = SubscriptionResultMapper.map(SubscribeTradesResponse.newBuilder()
+                .addTradeSubscriptions(TradeSubscription.newBuilder()
+                        .setFigi("BBG004730N89")
+                        .setInstrumentUid("SBER")
+                        .setSubscriptionStatus(ru.tinkoff.piapi.contract.v1.SubscriptionStatus.SUBSCRIPTION_STATUS_SUCCESS)
+                        .build())
+                .build());
+        doReturn(CompletableFuture.completedFuture(otherResult)).when(spyManager).subscribe(any(), any(), any());
+
+        SubscriptionStatus mismatchedStatus = spyManager.subscribeTradeAsync(
+                INSTRUMENT, TradeSourceType.TRADE_SOURCE_ALL, false, NOOP_TRADE_LISTENER, NOOP_OI_LISTENER
+        ).join();
+        assertThat(mismatchedStatus).isEqualTo(SubscriptionStatus.ERROR);
     }
 
     /**
@@ -764,6 +853,10 @@ class DataCollectorMarketDataStreamManagerTest {
 
         List<OnNextListener<OpenInterestWrapper>> getOpenInterestListeners() {
             return this.context.getOnOpenInterestListeners();
+        }
+
+        void addStreamWrapper(ru.ttech.piapi.core.impl.marketdata.MarketDataStreamWrapper wrapper) {
+            this.streamWrappers.add(wrapper);
         }
 
         @Override

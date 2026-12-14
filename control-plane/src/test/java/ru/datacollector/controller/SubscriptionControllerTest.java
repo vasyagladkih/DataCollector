@@ -124,7 +124,7 @@ class SubscriptionControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
-                .andExpect(jsonPath("$.message").isNotEmpty());
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(": ")));
 
         verifyNoMoreInteractions(subscriptionService);
     }
@@ -140,7 +140,7 @@ class SubscriptionControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
-                .andExpect(jsonPath("$.message").isNotEmpty());
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(": ")));
 
         verifyNoMoreInteractions(subscriptionService);
     }
@@ -164,10 +164,6 @@ class SubscriptionControllerTest {
         verify(subscriptionService).subscribe(expectedRequest);
         verifyNoMoreInteractions(subscriptionService);
     }
-
-    // =========================================================================
-    // Группа 2: DELETE /api/v1/subscriptions/{id}
-    // =========================================================================
 
     @Test
     @DisplayName("5. DELETE /api/v1/subscriptions/{id}: при успешной отписке возвращает 200 OK")
@@ -259,10 +255,6 @@ class SubscriptionControllerTest {
         verify(subscriptionService).findAll(CLASS_CODE, CHANNEL, Status.ACTIVE);
         verifyNoMoreInteractions(subscriptionService);
     }
-
-    // =========================================================================
-    // Группа 4: GET /api/v1/subscriptions/{id}
-    // =========================================================================
 
     @Test
     @DisplayName("9. GET /api/v1/subscriptions/{id}: при наличии записи возвращает 200 OK")
@@ -373,7 +365,7 @@ class SubscriptionControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
-                .andExpect(jsonPath("$.message").isNotEmpty());
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString(": ")));
 
         verifyNoMoreInteractions(subscriptionService);
     }
